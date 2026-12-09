@@ -1,39 +1,47 @@
-# KV Binding 分层
+# KV binding layering
 
-本文说明进程内 KV binding 的职责边界，以及新增引擎、索引或 value store 时如何避免修改 Python 适配层。
+This document describes the responsibility boundary of the in-process KV binding,
+and how to avoid touching the Python adapter layer when adding engines, indexes,
+or value stores.
 
-## 目标
+## Goal
 
-KV binding 只负责框架边界上的类型转换，不负责表语义和存储语义。新的性能优化应落在 `BaseKV`、`Index`、`ValueStore` 或 `IndexedEmbeddingTable`，而不是 `src/python/bindings`。
+The KV binding only performs type conversion at the framework boundary; it owns
+neither table semantics nor storage semantics. New performance work belongs in
+`BaseKV`, `Index`, `ValueStore`, or `IndexedEmbeddingTable` — not in
+`src/python/bindings`.
 
-## 分层
+## Layers
 
 ```text
 Python / numpy / torch
         |
-  src/python/bindings          pybind11、GIL、numpy <-> 裸指针、异常翻译
+  src/python/bindings          pybind11, GIL, numpy <-> raw pointers, exception translation
         |
-  IndexedEmbeddingTable        stable row id、行布局、missing、SGD/AdamW、checkpoint
+  IndexedEmbeddingTable        stable row ids, row layout, missing rows, SGD/AdamW, checkpoints
         |
-  BaseKV / KVEngineComposite   key -> bytes、direct row、range read、bulk publish
+  BaseKV / KVEngineComposite   key -> bytes, direct rows, range reads, bulk publish
         |
-  Index / ValueStore / IO      具体索引、DRAM/SSD/tiered、allocator、IO backend
+  Index / ValueStore / IO      concrete indexes, DRAM/SSD/tiered, allocators, IO backends
 ```
 
-依赖方向只能向下。`BaseKV` 不应知道 embedding 的行格式，binding 不应知道 row id 分配、optimizer slot 或 checkpoint 文件布局。
+Dependencies point downward only. `BaseKV` must not know the embedding row
+format, and the binding must not know row-id allocation, optimizer slots, or
+checkpoint file layout.
 
-## 职责表
+## Responsibilities
 
-| 层 | 负责 | 不负责 |
-|----|------|--------|
-| `src/python/bindings` | pybind11 类注册、numpy 参数校验、GIL 释放、profile dict | 行分配、缺失行策略、优化器数学、checkpoint 格式 |
-| `src/storage/embedding_table` | `[int64 row_id \| float embedding]` 行布局、stable row id、free list、missing、SGD/AdamW、checkpoint | Python 类型、具体 index/value store |
-| `src/storage/kv_engine` | `BaseKV` 通用 KV 语义、引擎工厂、`BulkLoadFixedRows` | embedding 行含义 |
-| `src/storage/index` / `value_store` / `io_backend` | 索引、值存储、分配器和 IO | 训练语义 |
+| Layer | Owns | Does not own |
+|-------|------|--------------|
+| `src/python/bindings` | pybind11 class registration, numpy argument validation, GIL release, profile dicts | row allocation, missing-row policy, optimizer math, checkpoint format |
+| `src/storage/embedding_table` | `[int64 row_id \| float embedding]` row layout, stable row ids, free lists, missing rows, SGD/AdamW, checkpoints | Python types, concrete index/value stores |
+| `src/storage/kv_engine` | `BaseKV` generic KV semantics, engine factory, `BulkLoadFixedRows` | embedding row meaning |
+| `src/storage/index` / `value_store` / `io_backend` | indexes, value stores, allocators, and IO | training semantics |
 
-## 配置注入
+## Configuration injection
 
-`LocalIndexedKV` 保留原来的参数式构造，同时支持直接传入完整的 KV engine 配置：
+`LocalIndexedKV` keeps the original parameter-based constructor and also accepts
+a full KV engine configuration directly:
 
 ```python
 import json
@@ -62,46 +70,59 @@ table = _recstore_kv.LocalIndexedKV(
 )
 ```
 
-`default_value_size_hint` 必须等于 `_recstore_kv.indexed_row_bytes(embedding_dim)`。不一致会在构造时直接报错，避免按错误宽度读写行。`capacity` 若同时出现在配置和参数中，两者必须一致。
+`default_value_size_hint` must equal
+`_recstore_kv.indexed_row_bytes(embedding_dim)`. A mismatch fails at
+construction time, so rows are never read or written with the wrong width. If
+`capacity` appears both in the config and as a parameter, the two must agree.
 
-## 新增后端
+## Adding a backend
 
-新增 index、value store 或 engine 时：
+When adding an index, value store, or engine:
 
-1. 在对应工厂注册实现。
-2. 实现 `BaseKV` 的通用接口。需要 bulk 写入时实现 `BulkLoadFixedRows`；不实现会返回 `false`，由调用方报错。
-3. 用 `base::BuildKVEngine(config)` 构造引擎。
-4. 跑 `test_indexed_embedding_table`，确认表语义不依赖具体引擎。
+1. Register the implementation in the corresponding factory.
+2. Implement the generic `BaseKV` interface. Implement `BulkLoadFixedRows` for
+   bulk writes; the default returns `false` and callers surface the error.
+3. Build the engine with `base::BuildKVEngine(config)`.
+4. Run `test_indexed_embedding_table` to confirm table semantics do not depend
+   on the concrete engine.
 
-`IndexedEmbeddingTable` 和 `src/python/bindings` 不需要修改。除非新增的是框架适配能力（例如新的 dtype 或新的 Python API），否则 binding 的 diff 应为零。
+Neither `IndexedEmbeddingTable` nor `src/python/bindings` needs changes. Unless
+the addition is itself a framework-adaptation capability (for example a new
+dtype or a new Python API), the binding diff should be zero.
 
-## 通用接口
+## Generic interface
 
-`BaseKV` 只保留与行含义无关的能力：
+`BaseKV` keeps only row-agnostic capabilities:
 
-- `BatchGetDirectFixedRows`：按 `row_bytes` 返回只读行视图。
-- `BatchGetFlatRange` / `BatchGetFlatRangeWithMissing`：按范围读取并报告缺失。
-- `BulkLoadFixedRows`：发布调用方已经打包好的定长行。
-- `ApplySgdUpdateFlatRange`：按行范围应用 SGD。
+- `BatchGetDirectFixedRows`: returns read-only row views sized by `row_bytes`.
+- `BatchGetFlatRange` / `BatchGetFlatRangeWithMissing`: reads a range and
+  reports missing rows.
+- `BulkLoadFixedRows`: publishes fixed-width rows the caller has already packed.
+- `ApplySgdUpdateFlatRange`: applies SGD over a row range.
 
-原先的 `BatchGetIndexedFlat` 和 `BulkLoadIndexedFloatRange` 已移除。它们把 `int64 row_id + floats` 布局写进了 `BaseKV`，是 binding 与存储层耦合的主要来源。
+The former `BatchGetIndexedFlat` and `BulkLoadIndexedFloatRange` are removed.
+They baked the `int64 row_id + floats` layout into `BaseKV` and were the main
+source of coupling between the binding and the storage layer.
 
-## 测试
+## Tests
 
 ```bash
-# 表核心，参数化 DRAM index，覆盖 lookup / missing / SGD / AdamW / checkpoint
+# Table core: DRAM-index parameterized, covers lookup / missing / SGD / AdamW / checkpoints
 ctest -R test_indexed_embedding_table -VV
 
-# 通用 direct-row 读取契约
+# Generic direct-row read contract
 ctest -R test_indexed_flat_read -VV
 
-# Python 适配层与配置注入
+# Python adapter layer and configuration injection
 ctest -R 'recstore_kv_binding_(metadata|functional)' -VV
 
-# 原有 KV engine 契约
+# Pre-existing KV engine contracts
 ctest -R 'test_kvengine$|test_kvengine_checkpoint' -VV
 ```
 
-## 兼容说明
+## Compatibility
 
-`_recstore_kv.LocalKV` 仍保留为原始 key -> value 的兼容入口，但新代码应使用 `LocalIndexedKV`。后者是唯一带 stable row id、missing 分配、稀疏优化器和 checkpoint 语义的受支持路径。
+`_recstore_kv.LocalKV` remains as a compatibility entry point for raw
+key -> value access, but new code should use `LocalIndexedKV`. The latter is the
+only supported path with stable row ids, missing-row allocation, sparse
+optimizers, and checkpoint semantics.
