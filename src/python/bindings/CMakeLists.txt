@@ -3,10 +3,6 @@ pybind11_add_module(_recstore_kv MODULE
   recstore_kv_bindings.cc
   local_kv_binding.cc
   local_indexed_kv_binding.cc
-  local_indexed_kv_core.cc
-  local_indexed_kv_lookup.cc
-  local_indexed_kv_checkpoint.cc
-  local_indexed_kv_optimizer.cc
   local_kv_engine_register.cc
 )
 
@@ -53,6 +49,7 @@ target_link_libraries(_recstore_kv PRIVATE
   -Wl,--no-whole-archive
   base
   base_memory
+  embedding_table
   extendible_hash
   $<TARGET_FILE:Folly::folly>
   iberty

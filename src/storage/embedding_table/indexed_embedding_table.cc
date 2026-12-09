@@ -1,4 +1,4 @@
-#include "local_indexed_kv.h"
+#include "storage/embedding_table/indexed_embedding_table.h"
 
 #include <algorithm>
 #include <array>
@@ -6,62 +6,46 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
-#include <fstream>
 #include <limits>
 #include <stdexcept>
 #include <unordered_set>
 
-#include <unistd.h>
+namespace recstore::embedding {
 
-#include "storage/index/utils/hash.h"
-
-namespace recstore::python {
-
-LocalIndexedKV::LocalIndexedKV(
-    int64_t capacity_arg,
-    int64_t embedding_dim,
-    const std::string& index_type,
-    const std::string& value_dir,
-    const std::string& allocator,
-    int64_t allocator_capacity,
-    int num_threads,
-    int index_prefetch)
-    : capacity(capacity_arg),
-      dim(embedding_dim),
-      storage_dim(embedding_dim +
-                  static_cast<int64_t>(sizeof(int64_t) / sizeof(float))),
-      num_threads(std::max(1, num_threads)),
-      index_prefetch(index_prefetch) {
-  if (embedding_dim <= 0) {
+IndexedEmbeddingTable::IndexedEmbeddingTable(std::unique_ptr<BaseKV> engine,
+                                             const IndexedTableConfig& config)
+    : kv(std::move(engine)),
+      capacity(config.capacity),
+      dim(config.embedding_dim),
+      storage_dim((RowBytes(config.embedding_dim)) / sizeof(float)),
+      num_threads(std::max(1, config.num_threads)),
+      index_prefetch(config.index_prefetch) {
+  if (!kv) {
+    throw std::invalid_argument("IndexedEmbeddingTable requires a KV engine");
+  }
+  if (capacity <= 0) {
+    throw std::invalid_argument("capacity must be positive");
+  }
+  if (dim <= 0) {
     throw std::invalid_argument("embedding_dim must be positive");
   }
-  kv = MakeLocalKV(
-      capacity,
-      storage_dim * sizeof(float),
-      index_type,
-      value_dir,
-      allocator,
-      allocator_capacity,
-      num_threads,
-      index_prefetch);
-  // Direct-row metadata is indexed by stable row id. Reserve the dense side
-  // table once so table growth does not copy it at power-of-two boundaries.
-  direct_rows.reserve(static_cast<size_t>(
-      std::min<int64_t>(capacity, 32'000'000)));
-  worker_rows_scratch.resize(static_cast<size_t>(this->num_threads));
+  direct_rows.reserve(
+      static_cast<size_t>(std::min<int64_t>(capacity, 32'000'000)));
+  worker_rows_scratch.resize(static_cast<size_t>(num_threads));
 }
 
-int LocalIndexedKV::EffectiveWorkers(size_t rows) const {
+IndexedEmbeddingTable::~IndexedEmbeddingTable() = default;
+
+int IndexedEmbeddingTable::EffectiveWorkers(size_t rows) const {
   if (rows == 0)
     return 1;
   const size_t rows_per_worker = static_cast<size_t>(
       std::max(1, min_rows_per_worker.load(std::memory_order_relaxed)));
-  const size_t useful_workers =
-      (rows + rows_per_worker - 1) / rows_per_worker;
+  const size_t useful_workers = (rows + rows_per_worker - 1) / rows_per_worker;
   return std::max(1, std::min(num_threads, static_cast<int>(useful_workers)));
 }
 
-py::dict LocalIndexedKV::SetMinRowsPerWorker(int rows) {
+Profile IndexedEmbeddingTable::SetMinRowsPerWorker(int rows) {
   if (rows <= 0) {
     throw std::invalid_argument("min_rows_per_worker must be positive");
   }
@@ -70,29 +54,29 @@ py::dict LocalIndexedKV::SetMinRowsPerWorker(int rows) {
   return WorkerPolicy();
 }
 
-py::dict LocalIndexedKV::WorkerPolicy() const {
-  py::dict policy;
-  policy["num_threads"]         = num_threads;
+Profile IndexedEmbeddingTable::WorkerPolicy() const {
+  Profile policy;
+  policy["num_threads"] = num_threads;
   policy["min_rows_per_worker"] =
       min_rows_per_worker.load(std::memory_order_relaxed);
-  policy["index_prefetch"]      = index_prefetch;
-  policy["worker_scaling"]      = "ceil(rows / min_rows_per_worker)";
+  policy["index_prefetch"] = index_prefetch;
   return policy;
 }
 
-int64_t LocalIndexedKV::AllocateRowIndex() {
+int64_t IndexedEmbeddingTable::AllocateRowIndex() {
   if (!free_row_indices.empty()) {
     const int64_t row_index = free_row_indices.back();
     free_row_indices.pop_back();
     return row_index;
   }
   if (next_row_index >= capacity) {
-    throw std::runtime_error("LocalIndexedKV row-index capacity exceeded");
+    throw std::runtime_error(
+        "IndexedEmbeddingTable row-index capacity exceeded");
   }
   return next_row_index++;
 }
 
-void LocalIndexedKV::EnsureDirectRows(int64_t rows) {
+void IndexedEmbeddingTable::EnsureDirectRows(int64_t rows) {
   if (rows < 0 || rows > capacity) {
     throw std::runtime_error("direct-row count exceeds engine capacity");
   }
@@ -101,33 +85,32 @@ void LocalIndexedKV::EnsureDirectRows(int64_t rows) {
   }
 }
 
-int64_t LocalIndexedKV::Size() {
+int64_t IndexedEmbeddingTable::Size() {
   std::lock_guard<std::mutex> lock(mu);
   const uint64_t size = kv->ActiveKeyCount();
   if (size > static_cast<uint64_t>((std::numeric_limits<int64_t>::max)())) {
-    throw std::runtime_error("LocalIndexedKV active key count is too large");
+    throw std::runtime_error(
+        "IndexedEmbeddingTable active key count is too large");
   }
   return static_cast<int64_t>(size);
 }
 
-py::tuple LocalIndexedKV::SnapshotIndexed() {
+void IndexedEmbeddingTable::Snapshot(std::vector<int64_t>* ids,
+                                     std::vector<int64_t>* indices,
+                                     std::vector<float>* values) {
+  if (ids == nullptr || indices == nullptr || values == nullptr) {
+    throw std::invalid_argument("snapshot outputs must not be null");
+  }
   std::lock_guard<std::mutex> lock(mu);
   const std::vector<uint64_t> keys = kv->SnapshotKeys();
-  if (keys.size() >
-      static_cast<size_t>((std::numeric_limits<py::ssize_t>::max)())) {
-    throw std::runtime_error("LocalIndexedKV snapshot exceeds numpy limit");
-  }
-
-  const auto n = static_cast<py::ssize_t>(keys.size());
-  py::array_t<int64_t> ids(n);
-  py::array_t<int64_t> indices(n);
-  py::array_t<float> values({n, static_cast<py::ssize_t>(dim)});
+  ids->resize(keys.size());
+  indices->resize(keys.size());
+  values->assign(keys.size() * static_cast<size_t>(dim), 0.0f);
   if (keys.empty()) {
-    return py::make_tuple(
-        std::move(ids), std::move(indices), std::move(values));
+    return;
   }
   static_assert(sizeof(uint64_t) == sizeof(int64_t));
-  std::memcpy(ids.mutable_data(), keys.data(), keys.size() * sizeof(uint64_t));
+  std::memcpy(ids->data(), keys.data(), keys.size() * sizeof(uint64_t));
 
   const int workers = EffectiveWorkers(keys.size());
   std::vector<uint8_t> worker_ok(static_cast<size_t>(workers), 1);
@@ -149,17 +132,15 @@ py::tuple LocalIndexedKV::SnapshotIndexed() {
         &local_rows);
     if (!ok || local_rows.size() != end - begin) {
       worker_ok[static_cast<size_t>(worker)] = 0;
-      continue;
     }
   }
   if (!std::all_of(worker_ok.begin(), worker_ok.end(), [](uint8_t ok) {
         return ok != 0;
       })) {
-    throw std::runtime_error("LocalIndexedKV snapshot row lookup failed");
+    throw std::runtime_error(
+        "IndexedEmbeddingTable snapshot row lookup failed");
   }
 
-  auto* index_ptr        = indices.mutable_data();
-  auto* value_ptr        = values.mutable_data();
   const size_t row_bytes = static_cast<size_t>(storage_dim) * sizeof(float);
   int invalid_row        = 0;
 #pragma omp parallel for num_threads(workers) schedule(static)                 \
@@ -175,19 +156,19 @@ py::tuple LocalIndexedKV::SnapshotIndexed() {
         invalid_row = 1;
         continue;
       }
-      std::memcpy(index_ptr + output_row, row.data, sizeof(int64_t));
-      std::memcpy(value_ptr + output_row * static_cast<size_t>(dim),
+      std::memcpy(indices->data() + output_row, row.data, sizeof(int64_t));
+      std::memcpy(values->data() + output_row * static_cast<size_t>(dim),
                   row.data + sizeof(int64_t),
                   static_cast<size_t>(dim) * sizeof(float));
     }
   }
   if (invalid_row != 0) {
-    throw std::runtime_error("LocalIndexedKV snapshot contains invalid rows");
+    throw std::runtime_error(
+        "IndexedEmbeddingTable snapshot contains invalid rows");
   }
-  return py::make_tuple(std::move(ids), std::move(indices), std::move(values));
 }
 
-int64_t LocalIndexedKV::DeleteKeysLocked(
+int64_t IndexedEmbeddingTable::DeleteKeysLocked(
     const std::vector<uint64_t>& requested_keys, bool reset_allocator) {
   std::vector<uint64_t> keys;
   keys.reserve(requested_keys.size());
@@ -207,7 +188,7 @@ int64_t LocalIndexedKV::DeleteKeysLocked(
           storage_dim,
           0,
           &rows)) {
-    throw std::runtime_error("LocalIndexedKV delete row lookup failed");
+    throw std::runtime_error("IndexedEmbeddingTable delete row lookup failed");
   }
   const size_t row_bytes = static_cast<size_t>(storage_dim) * sizeof(float);
   std::vector<std::pair<uint64_t, int64_t>> deleted_rows;
@@ -218,13 +199,14 @@ int64_t LocalIndexedKV::DeleteKeysLocked(
       continue;
     }
     if (row.data == nullptr || row.size != row_bytes) {
-      throw std::runtime_error("LocalIndexedKV delete found an invalid row");
+      throw std::runtime_error(
+          "IndexedEmbeddingTable delete found an invalid row");
     }
     int64_t row_index = -1;
     std::memcpy(&row_index, row.data, sizeof(int64_t));
     if (row_index < 0 || row_index >= next_row_index) {
       throw std::runtime_error(
-          "LocalIndexedKV delete found an invalid stable index");
+          "IndexedEmbeddingTable delete found an invalid stable index");
     }
     deleted_rows.emplace_back(keys[i], row_index);
   }
@@ -233,7 +215,7 @@ int64_t LocalIndexedKV::DeleteKeysLocked(
       keys.empty() ? 0 : kv->BatchDelete(base::ConstArray<uint64_t>(keys), 0);
   if (deleted != deleted_rows.size()) {
     throw std::runtime_error(
-        "LocalIndexedKV delete count does not match fetched rows");
+        "IndexedEmbeddingTable delete count does not match fetched rows");
   }
   std::vector<int64_t> deleted_indices;
   deleted_indices.reserve(deleted_rows.size());
@@ -248,7 +230,7 @@ int64_t LocalIndexedKV::DeleteKeysLocked(
   if (reset_allocator) {
     if (kv->ActiveKeyCount() != 0) {
       throw std::runtime_error(
-          "LocalIndexedKV clear left active keys in the engine");
+          "IndexedEmbeddingTable clear left active keys in the engine");
     }
     next_row_index = 0;
     free_row_indices.clear();
@@ -260,20 +242,18 @@ int64_t LocalIndexedKV::DeleteKeysLocked(
   return static_cast<int64_t>(deleted);
 }
 
-int64_t LocalIndexedKV::DeleteIndexed(
-    const py::array_t<int64_t, py::array::c_style | py::array::forcecast>&
-        ids) {
-  const auto keys = CheckIds(ids);
+int64_t IndexedEmbeddingTable::DeleteKeys(
+    const std::vector<uint64_t>& requested_keys, bool reset_allocator) {
   std::lock_guard<std::mutex> lock(mu);
-  return DeleteKeysLocked(keys, false);
+  return DeleteKeysLocked(requested_keys, reset_allocator);
 }
 
-int64_t LocalIndexedKV::ClearIndexed() {
+int64_t IndexedEmbeddingTable::Clear() {
   std::lock_guard<std::mutex> lock(mu);
   return DeleteKeysLocked(kv->SnapshotKeys(), true);
 }
 
-std::vector<int64_t> LocalIndexedKV::NormalizedFreeRows() {
+std::vector<int64_t> IndexedEmbeddingTable::NormalizedFreeRows() {
   const std::vector<uint64_t> keys = kv->SnapshotKeys();
   if (keys.size() != kv->ActiveKeyCount()) {
     throw std::runtime_error("RecStore checkpoint key tracking/count mismatch");
@@ -316,8 +296,6 @@ std::vector<int64_t> LocalIndexedKV::NormalizedFreeRows() {
     already_free[static_cast<size_t>(row_index)] = 1;
   }
 
-  // Reclaim any index reserved by a failed insert while preserving the LIFO
-  // order of explicitly deleted rows at the back of the free list.
   std::vector<int64_t> normalized;
   normalized.reserve(static_cast<size_t>(next_row_index) - keys.size());
   for (int64_t row_index = 0; row_index < next_row_index; ++row_index) {
@@ -335,31 +313,20 @@ std::vector<int64_t> LocalIndexedKV::NormalizedFreeRows() {
   return normalized;
 }
 
-void LocalIndexedKV::PutIndexed(
-    const py::array_t<int64_t, py::array::c_style | py::array::forcecast>& ids,
-    const py::array_t<int64_t, py::array::c_style | py::array::forcecast>&
-        indices,
-    const py::array_t<float, py::array::c_style | py::array::forcecast>&
-        values) {
-  const auto keys = CheckIdsView(ids);
-  auto index_view = indices.unchecked<1>();
-  auto value_view = values.unchecked<2>();
-  if (index_view.shape(0) != static_cast<py::ssize_t>(keys.size()) ||
-      value_view.shape(0) != static_cast<py::ssize_t>(keys.size()) ||
-      value_view.shape(1) != dim) {
+void IndexedEmbeddingTable::Put(base::ConstArray<uint64_t> keys,
+                                const int64_t* indices,
+                                const float* values) {
+  if (indices == nullptr || values == nullptr) {
     throw std::invalid_argument(
-        "put_indexed: ids, indices, and [num_ids, dim] values must align");
+        "put_indexed: ids, indices, and values must be non-null");
   }
 
   std::lock_guard<std::mutex> lock(mu);
   std::vector<BaseKV::DirectFixedRow> old_rows;
-  std::vector<int64_t> old_indices(keys.size(), -1);
-  if (!keys.empty() &&
-      !kv->BatchGetDirectFixedRows(keys.AsConstArray(),
-                                   static_cast<int64_t>(keys.size()),
-                                   storage_dim,
-                                   0,
-                                   &old_rows)) {
+  std::vector<int64_t> old_indices(keys.Size(), -1);
+  if (keys.Size() != 0 &&
+      !kv->BatchGetDirectFixedRows(
+          keys, static_cast<int64_t>(keys.Size()), storage_dim, 0, &old_rows)) {
     throw std::runtime_error("put_indexed: existing-row lookup failed");
   }
   const size_t row_bytes = static_cast<size_t>(storage_dim) * sizeof(float);
@@ -371,46 +338,52 @@ void LocalIndexedKV::PutIndexed(
     }
     std::memcpy(&old_indices[i], old_rows[i].data, sizeof(int64_t));
   }
-  std::vector<float> packed(keys.size() * static_cast<size_t>(storage_dim));
-  std::vector<base::ConstArray<float>> arrays(keys.size());
-  for (size_t i = 0; i < keys.size(); ++i) {
-    const int64_t row_index = index_view(static_cast<py::ssize_t>(i));
+  std::vector<float> packed(
+      static_cast<size_t>(keys.Size()) * static_cast<size_t>(storage_dim));
+  std::vector<base::ConstArray<float>> arrays(static_cast<size_t>(keys.Size()));
+  for (int i = 0; i < keys.Size(); ++i) {
+    const int64_t row_index = indices[i];
     if (row_index < 0 || row_index >= capacity) {
       throw std::invalid_argument("put_indexed: row index is out of range");
     }
-    float* row = packed.data() + i * static_cast<size_t>(storage_dim);
+    float* row = packed.data() +
+                 static_cast<size_t>(i) * static_cast<size_t>(storage_dim);
     std::memcpy(row, &row_index, sizeof(int64_t));
     std::memcpy(row + sizeof(int64_t) / sizeof(float),
-                value_view.data(static_cast<py::ssize_t>(i), 0),
+                values + static_cast<size_t>(i) * static_cast<size_t>(dim),
                 static_cast<size_t>(dim) * sizeof(float));
-    arrays[i]      = base::ConstArray<float>(row, storage_dim);
+    arrays[static_cast<size_t>(i)] =
+        base::ConstArray<float>(row, static_cast<int>(storage_dim));
     next_row_index = std::max(next_row_index, row_index + 1);
   }
-  if (!keys.empty()) {
-    kv->BatchPut(keys.AsConstArray(), &arrays, 0);
+  if (keys.Size() != 0) {
+    kv->BatchPut(keys, &arrays, 0);
     std::vector<BaseKV::DirectFixedRow> new_rows;
-    if (!kv->BatchGetDirectFixedRows(keys.AsConstArray(),
-                                     static_cast<int64_t>(keys.size()),
-                                     storage_dim,
-                                     0,
-                                     &new_rows)) {
+    if (!kv->BatchGetDirectFixedRows(
+            keys,
+            static_cast<int64_t>(keys.Size()),
+            storage_dim,
+            0,
+            &new_rows)) {
       throw std::runtime_error("put_indexed: inserted-row lookup failed");
     }
     EnsureDirectRows(next_row_index);
-    for (size_t i = 0; i < keys.size(); ++i) {
-      const int64_t old_index = old_indices[i];
-      if (old_index >= 0 && static_cast<size_t>(old_index) < direct_rows.size() &&
+    for (int i = 0; i < keys.Size(); ++i) {
+      const int64_t old_index = old_indices[static_cast<size_t>(i)];
+      if (old_index >= 0 &&
+          static_cast<size_t>(old_index) < direct_rows.size() &&
           direct_rows[static_cast<size_t>(old_index)].key == keys[i]) {
         direct_rows[static_cast<size_t>(old_index)] = {};
       }
-      const auto& row = new_rows[i];
+      const auto& row = new_rows[static_cast<size_t>(i)];
       if (row.missing || row.data == nullptr || row.size != row_bytes) {
         throw std::runtime_error("put_indexed: inserted row is invalid");
       }
       int64_t row_index = -1;
       std::memcpy(&row_index, row.data, sizeof(int64_t));
       if (row_index < 0 || row_index >= next_row_index) {
-        throw std::runtime_error("put_indexed: inserted stable index is invalid");
+        throw std::runtime_error(
+            "put_indexed: inserted stable index is invalid");
       }
       direct_rows[static_cast<size_t>(row_index)] =
           DirectRowRef{keys[i], row.data};
@@ -418,18 +391,25 @@ void LocalIndexedKV::PutIndexed(
   }
 }
 
-LocalIndexedKV::BulkInsertStats LocalIndexedKV::BulkInsertIndexedLocked(
-    const Int64KeyView& keys,
+IndexedEmbeddingTable::BulkInsertStats IndexedEmbeddingTable::BulkInsertLocked(
+    base::ConstArray<uint64_t> keys,
     const int64_t* indices,
     const float* values) {
-  using clock = std::chrono::steady_clock;
+  using clock      = std::chrono::steady_clock;
   const auto start = clock::now();
-  int invalid_index = 0;
+  if (keys.Size() == 0) {
+    return BulkInsertStats{};
+  }
+  if (keys.Size() != 0 && (indices == nullptr || values == nullptr)) {
+    throw std::invalid_argument(
+        "bulk_insert_indexed: ids, indices, and values must be non-null");
+  }
+  int invalid_index     = 0;
   int64_t max_row_index = -1;
-  const int workers = EffectiveWorkers(keys.size());
+  const int workers     = EffectiveWorkers(keys.Size());
 #pragma omp parallel for num_threads(workers) schedule(static)                 \
     reduction(| : invalid_index) reduction(max : max_row_index)
-  for (int64_t i = 0; i < static_cast<int64_t>(keys.size()); ++i) {
+  for (int64_t i = 0; i < static_cast<int64_t>(keys.Size()); ++i) {
     const int64_t row_index = indices[i];
     if (row_index < 0 || row_index >= capacity) {
       invalid_index = 1;
@@ -447,7 +427,7 @@ LocalIndexedKV::BulkInsertStats LocalIndexedKV::BulkInsertIndexedLocked(
   std::vector<BaseKV::BulkLoadStats> worker_stats(static_cast<size_t>(workers));
   std::vector<uint8_t> worker_ok(static_cast<size_t>(workers), 1);
   EnsureDirectRows(max_row_index + 1);
-  inserted_rows_scratch.resize(keys.size());
+  inserted_rows_scratch.resize(static_cast<size_t>(keys.Size()));
   if (eager_adam_slots) {
     const auto slot_start = clock::now();
     EnsureAdamSlotRows(max_row_index + 1);
@@ -456,25 +436,33 @@ LocalIndexedKV::BulkInsertStats LocalIndexedKV::BulkInsertIndexedLocked(
             clock::now() - slot_start)
             .count());
   }
-  // Unique keys are reserved by the lookup above. Each worker owns a
-  // disjoint range, so the engine can allocate values and publish index
-  // entries without generic overwrite/retire bookkeeping.
+  const size_t row_bytes = static_cast<size_t>(storage_dim) * sizeof(float);
+  std::vector<float> packed_rows(
+      static_cast<size_t>(keys.Size()) * static_cast<size_t>(storage_dim));
 #pragma omp parallel for num_threads(workers) schedule(static)
   for (int worker = 0; worker < workers; ++worker) {
-    const size_t begin = keys.size() * static_cast<size_t>(worker) /
-                         static_cast<size_t>(workers);
-    const size_t end = keys.size() * static_cast<size_t>(worker + 1) /
-                       static_cast<size_t>(workers);
+    const size_t begin =
+        static_cast<size_t>(keys.Size()) * static_cast<size_t>(worker) /
+        static_cast<size_t>(workers);
+    const size_t end =
+        static_cast<size_t>(keys.Size()) * static_cast<size_t>(worker + 1) /
+        static_cast<size_t>(workers);
     if (begin == end)
       continue;
+    for (size_t i = begin; i < end; ++i) {
+      float* row = packed_rows.data() + i * static_cast<size_t>(storage_dim);
+      std::memcpy(row, indices + i, sizeof(int64_t));
+      std::memcpy(row + sizeof(int64_t) / sizeof(float),
+                  values + i * static_cast<size_t>(dim),
+                  static_cast<size_t>(dim) * sizeof(float));
+    }
     worker_ok[static_cast<size_t>(worker)] =
-        kv->BulkLoadIndexedFloatRange(
+        kv->BulkLoadFixedRows(
             base::ConstArray<uint64_t>(
-                keys.data() + begin, static_cast<int>(end - begin)),
-            indices + begin,
-            values + begin * static_cast<size_t>(dim),
+                keys.Data() + begin, static_cast<int>(end - begin)),
+            packed_rows.data() + begin * static_cast<size_t>(storage_dim),
+            row_bytes,
             static_cast<int64_t>(end - begin),
-            dim,
             static_cast<unsigned>(worker),
             &worker_stats[static_cast<size_t>(worker)],
             inserted_rows_scratch.data() + begin)
@@ -484,21 +472,19 @@ LocalIndexedKV::BulkInsertStats LocalIndexedKV::BulkInsertIndexedLocked(
   if (!std::all_of(worker_ok.begin(), worker_ok.end(), [](uint8_t ok) {
         return ok != 0;
       })) {
-    throw std::runtime_error(
-        "BulkLoadIndexedFloatRange failed for local indexed rows");
+    throw std::runtime_error("BulkLoadFixedRows failed for local indexed rows");
   }
-  const size_t row_bytes = static_cast<size_t>(storage_dim) * sizeof(float);
-  for (size_t i = 0; i < keys.size(); ++i) {
+  for (int i = 0; i < keys.Size(); ++i) {
     const int64_t row_index = indices[i];
-    const auto& row = inserted_rows_scratch[i];
+    const auto& row         = inserted_rows_scratch[static_cast<size_t>(i)];
     if (row.missing || row.data == nullptr || row.size != row_bytes) {
       throw std::runtime_error(
-          "BulkLoadIndexedFloatRange returned an invalid direct row");
+          "BulkLoadFixedRows returned an invalid direct row");
     }
     direct_rows[static_cast<size_t>(row_index)] =
         DirectRowRef{keys[i], row.data};
   }
-  next_row_index = std::max(next_row_index, max_row_index + 1);
+  next_row_index        = std::max(next_row_index, max_row_index + 1);
   const auto insert_end = clock::now();
 
   BulkInsertStats stats;
@@ -506,13 +492,11 @@ LocalIndexedKV::BulkInsertStats LocalIndexedKV::BulkInsertIndexedLocked(
     return static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(d).count());
   };
-  stats.pack_ns = ns(validate_end - start);
+  stats.pack_ns          = ns(validate_end - start);
   stats.engine_insert_ns = ns(insert_end - validate_end);
-  stats.slot_prepare_ns = slot_prepare_ns;
-  stats.total_ns = ns(insert_end - start);
-  // Keep the public profile field order stable without constructing Python
-  // objects while the GIL may be released.
-  auto sum_field = [&](auto member) {
+  stats.slot_prepare_ns  = slot_prepare_ns;
+  stats.total_ns         = ns(insert_end - start);
+  auto sum_field         = [&](auto member) {
     uint64_t cpu = 0;
     uint64_t max = 0;
     for (const auto& worker_stat : worker_stats) {
@@ -522,92 +506,39 @@ LocalIndexedKV::BulkInsertStats LocalIndexedKV::BulkInsertIndexedLocked(
     }
     return std::make_pair(cpu, max);
   };
-  const auto prepare = sum_field(&BaseKV::BulkLoadStats::prepare_ns);
+  const auto prepare     = sum_field(&BaseKV::BulkLoadStats::prepare_ns);
   const auto value_alloc = sum_field(&BaseKV::BulkLoadStats::value_alloc_ns);
   const auto handle_validate =
       sum_field(&BaseKV::BulkLoadStats::handle_validate_ns);
-  const auto index_put = sum_field(&BaseKV::BulkLoadStats::index_put_ns);
-  const auto key_track = sum_field(&BaseKV::BulkLoadStats::key_track_ns);
+  const auto index_put    = sum_field(&BaseKV::BulkLoadStats::index_put_ns);
+  const auto key_track    = sum_field(&BaseKV::BulkLoadStats::key_track_ns);
   const auto worker_total = sum_field(&BaseKV::BulkLoadStats::total_ns);
-  stats.bulk_cpu_ns = {prepare.first,
-                       value_alloc.first,
-                       handle_validate.first,
-                       index_put.first,
-                       key_track.first,
-                       worker_total.first};
-  stats.bulk_max_ns = {prepare.second,
-                       value_alloc.second,
-                       handle_validate.second,
-                       index_put.second,
-                       key_track.second,
-                       worker_total.second};
+  stats.bulk_cpu_ns       = {
+      prepare.first,
+      value_alloc.first,
+      handle_validate.first,
+      index_put.first,
+      key_track.first,
+      worker_total.first};
+  stats.bulk_max_ns = {
+      prepare.second,
+      value_alloc.second,
+      handle_validate.second,
+      index_put.second,
+      key_track.second,
+      worker_total.second};
   return stats;
 }
 
-py::dict LocalIndexedKV::BulkInsertIndexed(
-    const py::array_t<int64_t, py::array::c_style | py::array::forcecast>& ids,
-    const py::array_t<int64_t, py::array::c_style | py::array::forcecast>&
-        indices,
-    const py::array_t<float, py::array::c_style | py::array::forcecast>& values,
-    bool release_gil) {
-  using clock = std::chrono::steady_clock;
-  const auto total_start = clock::now();
-  const auto keys = CheckIdsView(ids);
-  auto index_view = indices.unchecked<1>();
-  auto value_view = values.unchecked<2>();
-  if (index_view.shape(0) != static_cast<py::ssize_t>(keys.size()) ||
-      value_view.shape(0) != static_cast<py::ssize_t>(keys.size()) ||
-      value_view.shape(1) != dim) {
-    throw std::invalid_argument(
-        "bulk_insert_indexed: ids, indices, and [num_ids, dim] values "
-        "must align");
-  }
-  const auto convert_end = clock::now();
-  BulkInsertStats stats;
-  {
-    std::lock_guard<std::mutex> lock(mu);
-    if (release_gil) {
-      py::gil_scoped_release nogil;
-      stats = BulkInsertIndexedLocked(
-          keys, index_view.data(0), value_view.data(0, 0));
-    } else {
-      stats = BulkInsertIndexedLocked(
-          keys, index_view.data(0), value_view.data(0, 0));
-    }
-  }
-  const auto total_end = clock::now();
-  py::dict profile;
-  profile["arg_convert_ns"] =
-      static_cast<double>(
-          std::chrono::duration_cast<std::chrono::nanoseconds>(
-              convert_end - total_start)
-              .count());
-  profile["pack_ns"] = static_cast<double>(stats.pack_ns);
-  profile["engine_insert_ns"] = static_cast<double>(stats.engine_insert_ns);
-  profile["slot_prepare_ns"] = static_cast<double>(stats.slot_prepare_ns);
-  static constexpr const char* kBulkFields[] = {
-      "prepare",
-      "value_alloc",
-      "handle_validate",
-      "index_put",
-      "key_track",
-      "worker_total",
-  };
-  for (size_t i = 0; i < 6; ++i) {
-    profile[py::str(std::string("bulk_") + kBulkFields[i] + "_cpu_ns")] =
-        static_cast<double>(stats.bulk_cpu_ns[i]);
-    profile[py::str(std::string("bulk_") + kBulkFields[i] + "_max_ns")] =
-        static_cast<double>(stats.bulk_max_ns[i]);
-  }
-  profile["total_ns"] =
-      static_cast<double>(
-          std::chrono::duration_cast<std::chrono::nanoseconds>(
-              total_end - total_start)
-              .count());
-  return profile;
+IndexedEmbeddingTable::BulkInsertStats IndexedEmbeddingTable::BulkInsert(
+    base::ConstArray<uint64_t> keys,
+    const int64_t* indices,
+    const float* values) {
+  std::lock_guard<std::mutex> lock(mu);
+  return BulkInsertLocked(keys, indices, values);
 }
 
-py::dict LocalIndexedKV::StorageStats() {
+Profile IndexedEmbeddingTable::StorageStats() {
   std::lock_guard<std::mutex> lock(mu);
   const uint64_t active_rows = kv->ActiveKeyCount();
   const uint64_t stable_rows = static_cast<uint64_t>(next_row_index);
@@ -620,7 +551,7 @@ py::dict LocalIndexedKV::StorageStats() {
       static_cast<uint64_t>(adam_slot_blocks.size()) *
       static_cast<uint64_t>(kAdamSlotBlockRows) * static_cast<uint64_t>(dim) *
       sizeof(float) * 2;
-  py::dict stats;
+  Profile stats;
   stats["capacity"]            = static_cast<double>(capacity);
   stats["active_rows"]         = static_cast<double>(active_rows);
   stats["stable_rows"]         = static_cast<double>(stable_rows);
@@ -628,8 +559,8 @@ py::dict LocalIndexedKV::StorageStats() {
   stats["embedding_row_bytes"] = static_cast<double>(embedding_row_bytes);
   stats["value_row_bytes"]     = static_cast<double>(value_row_bytes);
   stats["adam_slot_bytes"]     = static_cast<double>(adam_bytes);
-  stats["direct_row_bytes"] = static_cast<double>(
-      direct_rows.size() * sizeof(DirectRowRef));
+  stats["direct_row_bytes"] =
+      static_cast<double>(direct_rows.size() * sizeof(DirectRowRef));
   stats["estimated_embedding_bytes"] =
       static_cast<double>(stable_rows * embedding_row_bytes);
   stats["estimated_value_bytes"] =
@@ -637,4 +568,4 @@ py::dict LocalIndexedKV::StorageStats() {
   return stats;
 }
 
-} // namespace recstore::python
+} // namespace recstore::embedding

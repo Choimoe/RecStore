@@ -193,23 +193,6 @@ public:
     return false;
   }
 
-  // Fixed indexed rows contain an int64 row index followed by value_dim
-  // floats. Misses write index=-1, zero values, and found=false. This read
-  // does not allocate row indices or insert keys. Unsupported stores return
-  // false; callers must not consume partially written output on failure.
-  virtual bool BatchGetIndexedFlat(
-      base::ConstArray<uint64_t> keys,
-      int64_t* indices,
-      float* values,
-      bool* found,
-      int64_t num_rows,
-      int64_t value_dim,
-      unsigned tid,
-      BatchGetFlatStats* stats = nullptr,
-      bool collect_profile     = true) {
-    return false;
-  }
-
   virtual bool BatchGetDirectFixedRows(
       base::ConstArray<uint64_t> keys,
       int64_t num_rows,
@@ -268,15 +251,25 @@ public:
     BulkLoad(keys, value);
   }
 
-  virtual bool BulkLoadIndexedFloatRange(
+  // Publishes pre-packed fixed-size rows without interpreting their payload.
+  // The embedding table owns the row layout; engines only allocate, copy
+  // `row_bytes` per key and publish the index entries. Unsupported stores
+  // return false.
+  virtual bool BulkLoadFixedRows(
       base::ConstArray<uint64_t> keys,
-      const int64_t* row_indices,
-      const float* values,
+      const void* rows,
+      size_t row_bytes,
       int64_t num_rows,
-      int64_t value_dim,
       unsigned tid,
       BulkLoadStats* stats = nullptr,
       DirectFixedRow* inserted_rows = nullptr) {
+    (void)keys;
+    (void)rows;
+    (void)row_bytes;
+    (void)num_rows;
+    (void)tid;
+    (void)stats;
+    (void)inserted_rows;
     return false;
   }
 

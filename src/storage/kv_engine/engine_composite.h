@@ -504,8 +504,8 @@ public:
       int64_t value_offset,
       int64_t value_dim,
       unsigned tid,
-      BatchGetFlatStats* stats = nullptr,
-      bool collect_profile     = true,
+      BatchGetFlatStats* stats   = nullptr,
+      bool collect_profile       = true,
       int64_t* missing_positions = nullptr) override {
     MissingPositionsOutput missing;
     MissingPositionsOutput* missing_output = nullptr;
@@ -549,70 +549,6 @@ public:
         missing,
         stats,
         collect_profile);
-  }
-
-  bool BatchGetIndexedFlat(
-      base::ConstArray<uint64_t> keys,
-      int64_t* indices,
-      float* values,
-      bool* found,
-      int64_t num_rows,
-      int64_t value_dim,
-      unsigned tid,
-      BatchGetFlatStats* stats = nullptr,
-      bool collect_profile     = true) override {
-    if (stats != nullptr)
-      *stats = BatchGetFlatStats{};
-    if (num_rows < 0 || value_dim <= 0 ||
-        keys.Size() != static_cast<size_t>(num_rows) ||
-        static_cast<uint64_t>(value_dim) >
-            ((std::numeric_limits<size_t>::max)() - sizeof(int64_t)) /
-                sizeof(float) ||
-        (num_rows != 0 && (keys.Data() == nullptr || indices == nullptr ||
-                           values == nullptr || found == nullptr))) {
-      return false;
-    }
-    const size_t value_bytes = static_cast<size_t>(value_dim) * sizeof(float);
-    if (default_value_size_hint_ != sizeof(int64_t) + value_bytes ||
-        static_cast<uint64_t>(num_rows) >
-            (std::numeric_limits<size_t>::max)() / value_bytes) {
-      return false;
-    }
-    if (num_rows == 0)
-      return true;
-
-    thread_local std::vector<Value_t> handles;
-    handles.assign(keys.Size(), kValueHandleNone);
-    const bool profile = stats != nullptr && collect_profile;
-    using Clock        = std::chrono::steady_clock;
-    const auto start   = profile ? Clock::now() : Clock::time_point{};
-    index_->BatchGet(keys, handles.data(), tid);
-    const auto after_index = profile ? Clock::now() : Clock::time_point{};
-    uint64_t missing       = 0;
-    if (!value_store_->ReadIndexedFixedRows(
-            handles.data(),
-            static_cast<size_t>(num_rows),
-            indices,
-            values,
-            found,
-            value_bytes,
-            &missing)) {
-      return false;
-    }
-    if (stats != nullptr) {
-      stats->missing_rows = missing;
-      if (profile) {
-        stats->index_lookup_ns = static_cast<uint64_t>(
-            std::chrono::duration_cast<std::chrono::nanoseconds>(
-                after_index - start)
-                .count());
-        stats->row_copy_ns = static_cast<uint64_t>(
-            std::chrono::duration_cast<std::chrono::nanoseconds>(
-                Clock::now() - after_index)
-                .count());
-      }
-    }
-    return true;
   }
 
   bool BatchGetIndexOnly(base::ConstArray<uint64_t> keys,
@@ -1003,26 +939,23 @@ public:
     }
   }
 
-  bool BulkLoadIndexedFloatRange(
+  bool BulkLoadFixedRows(
       base::ConstArray<uint64_t> keys,
-      const int64_t* row_indices,
-      const float* values,
+      const void* rows,
+      size_t row_bytes,
       int64_t num_rows,
-      int64_t value_dim,
       unsigned tid,
-      BulkLoadStats* stats = nullptr,
+      BulkLoadStats* stats          = nullptr,
       DirectFixedRow* inserted_rows = nullptr) override {
     if (online_store_ != nullptr) {
       return false;
     }
     using clock            = std::chrono::steady_clock;
     const auto total_start = clock::now();
-    if (row_indices == nullptr || values == nullptr || num_rows < 0 ||
-        value_dim <= 0 || keys.Size() != static_cast<size_t>(num_rows)) {
+    if ((num_rows != 0 && rows == nullptr) || row_bytes == 0 || num_rows < 0 ||
+        keys.Size() != static_cast<size_t>(num_rows)) {
       return false;
     }
-    const size_t row_bytes =
-        sizeof(int64_t) + static_cast<size_t>(value_dim) * sizeof(float);
     if (default_value_size_hint_ != row_bytes ||
         !value_store_->GetLayoutId().plain()) {
       return false;
@@ -1039,8 +972,8 @@ public:
                    << keys[static_cast<int>(row_index)]
                    << " size=" << row_bytes;
       }
-      char* row = const_cast<char*>(value_store_->DirectPtr(handle));
-      if (row == nullptr) {
+      char* destination = const_cast<char*>(value_store_->DirectPtr(handle));
+      if (destination == nullptr) {
         value_store_->Free(handle);
         for (uint64_t allocated : handles) {
           if (allocated != kValueHandleNone)
@@ -1048,14 +981,14 @@ public:
         }
         return false;
       }
-      std::memcpy(row, row_indices + row_index, sizeof(int64_t));
-      std::memcpy(row + sizeof(int64_t),
-                  values + row_index * value_dim,
-                  static_cast<size_t>(value_dim) * sizeof(float));
+      std::memcpy(destination,
+                  static_cast<const char*>(rows) +
+                      static_cast<size_t>(row_index) * row_bytes,
+                  row_bytes);
       handles[static_cast<size_t>(row_index)] = handle;
       if (inserted_rows != nullptr) {
         inserted_rows[static_cast<size_t>(row_index)] =
-            DirectFixedRow{row, row_bytes, false};
+            DirectFixedRow{destination, row_bytes, false};
       }
     }
     const auto alloc_end    = clock::now();

@@ -1,4 +1,4 @@
-#include "local_indexed_kv.h"
+#include "storage/embedding_table/indexed_embedding_table.h"
 
 #include <algorithm>
 #include <array>
@@ -15,7 +15,7 @@
 
 #include "storage/index/utils/hash.h"
 
-namespace recstore::python {
+namespace recstore::embedding {
 
 namespace {
 
@@ -184,8 +184,8 @@ ReadIndexedCheckpointManifest(const std::filesystem::path& path) {
 
 } // namespace
 
-bool LocalIndexedKV::WriteIndexedState(const std::filesystem::path& state_path,
-                                       const std::string& metadata) {
+bool IndexedEmbeddingTable::WriteIndexedState(
+    const std::filesystem::path& state_path, const std::string& metadata) {
   const std::vector<int64_t> normalized_free = NormalizedFreeRows();
   const uint64_t active_rows                 = kv->ActiveKeyCount();
   const int64_t slot_rows =
@@ -249,9 +249,9 @@ bool LocalIndexedKV::WriteIndexedState(const std::filesystem::path& state_path,
   return ok && !output.fail();
 }
 
-LocalIndexedKV::RestoredIndexedState
-LocalIndexedKV::ReadIndexedState(const std::filesystem::path& state_path,
-                                 const std::string& expected_metadata) {
+IndexedEmbeddingTable::RestoredIndexedState
+IndexedEmbeddingTable::ReadIndexedState(const std::filesystem::path& state_path,
+                                        const std::string& expected_metadata) {
   std::error_code error;
   const std::uintmax_t file_size =
       std::filesystem::file_size(state_path, error);
@@ -336,19 +336,16 @@ LocalIndexedKV::ReadIndexedState(const std::filesystem::path& state_path,
   state.exp_avg_sq.resize(slot_values);
   bool payload_ok =
       read(metadata.data(), metadata_size) &&
-      read(state.free_rows.data(), free_bytes) &&
-      metadata == expected_metadata;
+      read(state.free_rows.data(), free_bytes) && metadata == expected_metadata;
   // The writer hashes each slot array one 32K-row block at a time; this hash
   // is not streaming, so the reader must use the same chunking.
   const size_t values_per_block =
       static_cast<size_t>(kAdamSlotBlockRows) * static_cast<size_t>(dim);
   for (std::vector<float>* slots : {&state.exp_avg, &state.exp_avg_sq}) {
-    for (size_t offset = 0;
-         payload_ok && offset < slot_values;
+    for (size_t offset = 0; payload_ok && offset < slot_values;
          offset += values_per_block) {
       const size_t count = std::min(values_per_block, slot_values - offset);
-      payload_ok = read(
-          slots->data() + offset, count * sizeof(float));
+      payload_ok         = read(slots->data() + offset, count * sizeof(float));
     }
   }
   if (!payload_ok) {
@@ -371,7 +368,8 @@ LocalIndexedKV::ReadIndexedState(const std::filesystem::path& state_path,
   return state;
 }
 
-void LocalIndexedKV::ValidateRestoredRows(const RestoredIndexedState& state) {
+void IndexedEmbeddingTable::ValidateRestoredRows(
+    const RestoredIndexedState& state) {
   if (kv->ActiveKeyCount() != state.active_rows) {
     throw std::runtime_error("RecStore restored active-row count mismatch");
   }
@@ -414,7 +412,7 @@ void LocalIndexedKV::ValidateRestoredRows(const RestoredIndexedState& state) {
   direct_rows = std::move(restored_direct_rows);
 }
 
-bool LocalIndexedKV::WriteIndexedManifest(
+bool IndexedEmbeddingTable::WriteIndexedManifest(
     const std::filesystem::path& checkpoint_path,
     const std::filesystem::path& temp_path,
     const std::string& metadata,
@@ -453,8 +451,8 @@ bool LocalIndexedKV::WriteIndexedManifest(
   return !error;
 }
 
-bool LocalIndexedKV::SaveCheckpoint(const std::string& checkpoint,
-                                    const std::string& metadata) {
+bool IndexedEmbeddingTable::SaveCheckpoint(const std::string& checkpoint,
+                                           const std::string& metadata) {
   if (checkpoint.empty()) {
     throw std::invalid_argument("RecStore checkpoint path must be non-empty");
   }
@@ -525,8 +523,8 @@ bool LocalIndexedKV::SaveCheckpoint(const std::string& checkpoint,
   return true;
 }
 
-bool LocalIndexedKV::LoadCheckpoint(const std::string& checkpoint,
-                                    const std::string& expected_metadata) {
+bool IndexedEmbeddingTable::LoadCheckpoint(
+    const std::string& checkpoint, const std::string& expected_metadata) {
   if (checkpoint.empty()) {
     throw std::invalid_argument("RecStore checkpoint path must be non-empty");
   }
@@ -563,17 +561,17 @@ bool LocalIndexedKV::LoadCheckpoint(const std::string& checkpoint,
     const int64_t rows = std::min<int64_t>(remaining_rows, kAdamSlotBlockRows);
     const size_t count = static_cast<size_t>(rows) * static_cast<size_t>(dim);
     for (int64_t row = 0; row < rows; ++row) {
-      float* row_values = restored_slot_blocks[block]->values.get() +
-                          static_cast<size_t>(row) *
-                              static_cast<size_t>(dim) * 2;
-      std::memcpy(row_values,
-                  state.exp_avg.data() + offset +
-                      static_cast<size_t>(row) * dim,
-                  static_cast<size_t>(dim) * sizeof(float));
-      std::memcpy(row_values + dim,
-                  state.exp_avg_sq.data() + offset +
-                      static_cast<size_t>(row) * dim,
-                  static_cast<size_t>(dim) * sizeof(float));
+      float* row_values =
+          restored_slot_blocks[block]->values.get() +
+          static_cast<size_t>(row) * static_cast<size_t>(dim) * 2;
+      std::memcpy(
+          row_values,
+          state.exp_avg.data() + offset + static_cast<size_t>(row) * dim,
+          static_cast<size_t>(dim) * sizeof(float));
+      std::memcpy(
+          row_values + dim,
+          state.exp_avg_sq.data() + offset + static_cast<size_t>(row) * dim,
+          static_cast<size_t>(dim) * sizeof(float));
     }
     offset += count;
     remaining_rows -= rows;
@@ -598,4 +596,4 @@ bool LocalIndexedKV::LoadCheckpoint(const std::string& checkpoint,
   return true;
 }
 
-} // namespace recstore::python
+} // namespace recstore::embedding

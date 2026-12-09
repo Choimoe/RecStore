@@ -1,4 +1,5 @@
 import tempfile
+import json
 
 import numpy as np
 
@@ -21,6 +22,8 @@ with tempfile.TemporaryDirectory(prefix="recstore_kv_binding_") as root:
         [np.arange(16, dtype=np.float32), np.arange(16, dtype=np.float32) + 100]
     )
     engine.bulk_insert_indexed(seed_ids, seed_indices, seed_values)
+    assert engine.row_bytes() == (16 + 2) * 4
+    assert engine.row_bytes() == _recstore_kv.indexed_row_bytes(16)
 
     query = np.array([17, 42, 91, 43], dtype=np.int64)
     values = np.empty((query.size, 16), dtype=np.float32)
@@ -61,3 +64,31 @@ with tempfile.TemporaryDirectory(prefix="recstore_kv_binding_") as root:
     np.testing.assert_array_equal(found, [True, False, True, False])
     assert indexed_profile["missing_rows"] == 2
     assert engine.size() == 2
+
+    # A caller can inject a full KV engine config. Changing the index or value
+    # store must not require touching the binding.
+    config = {
+        "engine_type": "KVEngineComposite",
+        "capacity": 1024,
+        "index": {"type": "DRAM_UNORDERED_MAP"},
+        "value": {
+            "type": "DRAM_VALUE_STORE",
+            "path": root + "/config",
+            "default_value_size_hint": engine.row_bytes(),
+            "dram_allocator": {
+                "type": "CONCURRENT_SLAB_MEMORY_POOL",
+                "capacity_bytes": 64 << 20,
+            },
+        },
+    }
+    configured = _recstore_kv.LocalIndexedKV(json.dumps(config), 1024, 16, 2)
+    configured.bulk_insert_indexed(seed_ids, seed_indices, seed_values)
+    assert configured.size() == 2
+
+    config["value"]["default_value_size_hint"] = engine.row_bytes() - 4
+    try:
+        _recstore_kv.LocalIndexedKV(json.dumps(config), 1024, 16, 2)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("mismatched row layout was accepted")

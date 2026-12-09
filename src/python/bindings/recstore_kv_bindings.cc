@@ -5,10 +5,9 @@
 #include <limits>
 #include <stdexcept>
 
-#include "base/factory.h"
 #include "base/json.h"
 #include "memory/shm_file.h"
-#include "storage/kv_engine/engine_selector.h"
+#include "storage/kv_engine/engine_builder.h"
 
 namespace recstore::python {
 
@@ -76,13 +75,7 @@ std::unique_ptr<BaseKV> MakeLocalKV(
         {"default_value_size_hint", row_bytes},
         {"dram_allocator",
          {{"type", allocator}, {"capacity_bytes", alloc_bytes}}}}}};
-  auto resolved = base::ResolveEngine(config);
-  std::unique_ptr<BaseKV> kv(
-      base::Factory<BaseKV, const BaseKVConfig&>::NewInstance(
-          resolved.engine, resolved.cfg));
-  if (!kv)
-    throw std::runtime_error("failed to create KVEngineComposite");
-  return kv;
+  return base::BuildKVEngine(std::move(config));
 }
 
 } // namespace recstore::python

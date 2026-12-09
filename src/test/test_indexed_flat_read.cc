@@ -39,16 +39,30 @@ int main(int argc, char** argv) {
   std::array<float, 48> values{};
   std::array<bool, 3> found{};
   BaseKV::BatchGetFlatStats stats;
+  std::vector<BaseKV::DirectFixedRow> direct_rows;
   auto get = [&] {
-    return engine.BatchGetIndexedFlat(
-        base::ConstArray<uint64_t>(keys),
-        indices.data(),
-        values.data(),
-        found.data(),
-        3,
-        16,
-        0,
-        &stats);
+    if (!engine.BatchGetDirectFixedRows(
+            base::ConstArray<uint64_t>(keys), 3, 18, 0, &direct_rows, &stats)) {
+      return false;
+    }
+    for (size_t row = 0; row < direct_rows.size(); ++row) {
+      const auto& source = direct_rows[row];
+      if (source.missing) {
+        found[row]   = false;
+        indices[row] = -1;
+        std::memset(values.data() + row * 16, 0, 16 * sizeof(float));
+        continue;
+      }
+      if (source.data == nullptr || source.size != 18 * sizeof(float)) {
+        return false;
+      }
+      found[row] = true;
+      std::memcpy(&indices[row], source.data, sizeof(int64_t));
+      std::memcpy(values.data() + row * 16,
+                  source.data + sizeof(int64_t),
+                  16 * sizeof(float));
+    }
+    return true;
   };
   Check(get(), "all-miss read failed");
   Check(stats.missing_rows == 3 && indices[0] == -1 && !found[0],
@@ -87,36 +101,23 @@ int main(int argc, char** argv) {
             missing_positions[1] == -9,
         "missing positions were not compact and ordered");
   const base::ConstArray<uint64_t> empty(nullptr, 0);
-  Check(engine.BatchGetIndexedFlat(
-            empty, nullptr, nullptr, nullptr, 0, 16, 0, &stats),
+  direct_rows.clear();
+  Check(engine.BatchGetDirectFixedRows(empty, 0, 18, 0, &direct_rows, &stats),
         "empty batch rejected");
-  Check(stats.missing_rows == 0, "stale statistics after empty batch");
-  Check(!engine.BatchGetIndexedFlat(
+  Check(stats.missing_rows == 0 && direct_rows.empty(),
+        "stale statistics after empty batch");
+  Check(!engine.BatchGetDirectFixedRows(
             base::ConstArray<uint64_t>(keys),
-            indices.data(),
-            values.data(),
-            found.data(),
             3,
-            15,
-            0),
-        "wrong row width accepted");
-  Check(!engine.BatchGetIndexedFlat(
-            base::ConstArray<uint64_t>(keys),
-            nullptr,
-            values.data(),
-            found.data(),
-            3,
-            16,
-            0),
-        "null index output accepted");
-  Check(!engine.BatchGetIndexedFlat(
-            empty,
-            nullptr,
-            nullptr,
-            nullptr,
+            15 * sizeof(float),
             0,
-            (std::numeric_limits<int64_t>::max)(),
-            0),
+            &direct_rows),
+        "wrong row width accepted");
+  Check(!engine.BatchGetDirectFixedRows(
+            base::ConstArray<uint64_t>(keys), 3, 18, 0, nullptr),
+        "null row output accepted");
+  Check(!engine.BatchGetDirectFixedRows(
+            empty, (std::numeric_limits<int64_t>::max)(), 18, 0, &direct_rows),
         "overflow dimension accepted");
 
   // A size hint is not a proof that every stored row has that size. The fused
@@ -130,17 +131,17 @@ int main(int argc, char** argv) {
   const auto h1 = first.AllocAndWrite(row.data(), sizeof(row));
   row[2]        = -99;
   const auto h2 = second.AllocAndWrite(row.data(), sizeof(row));
-  int64_t one_index;
-  bool one_found;
-  std::array<float, 16> one_value;
+  ValueStore::DirectFixedRow one_row{};
   uint64_t misses;
-  Check(first.ReadIndexedFixedRows(
-            &h1, 1, &one_index, one_value.data(), &one_found, 64, &misses) &&
-            one_value[0] == 9,
+  Check(first.GetDirectFixedRows(&h1, 1, sizeof(row), &one_row, &misses) &&
+            one_row.size == sizeof(row) &&
+            reinterpret_cast<const float*>(one_row.data + sizeof(int64_t))[0] ==
+                9,
         "first allocator corrupted");
-  Check(second.ReadIndexedFixedRows(
-            &h2, 1, &one_index, one_value.data(), &one_found, 64, &misses) &&
-            one_value[0] == -99,
+  Check(second.GetDirectFixedRows(&h2, 1, sizeof(row), &one_row, &misses) &&
+            one_row.size == sizeof(row) &&
+            reinterpret_cast<const float*>(one_row.data + sizeof(int64_t))[0] ==
+                -99,
         "second allocator corrupted");
   first.Retire(h1);
   second.Retire(h2);
