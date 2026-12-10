@@ -90,3 +90,21 @@ add_test(NAME recstore_kv_binding_functional
     "${PYTHON_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/test_recstore_kv_functional.py"
 )
+
+add_test(NAME recstore_kv_binding_concurrency
+  COMMAND ${CMAKE_COMMAND} -E env
+    "LD_PRELOAD=$<TARGET_FILE:_recstore_kv>"
+    "PYTHONPATH=$<TARGET_FILE_DIR:_recstore_kv>"
+    "${PYTHON_EXECUTABLE}" -m pytest -q
+    "${CMAKE_CURRENT_SOURCE_DIR}/test_recstore_kv_concurrency.py"
+)
+set_tests_properties(recstore_kv_binding_concurrency PROPERTIES TIMEOUT 60)
+
+add_test(NAME recstore_kv_binding_rollback
+  COMMAND ${CMAKE_COMMAND} -E env
+    "LD_PRELOAD=$<TARGET_FILE:_recstore_kv>"
+    "PYTHONPATH=$<TARGET_FILE_DIR:_recstore_kv>"
+    "${PYTHON_EXECUTABLE}" -m pytest -q
+    "${CMAKE_CURRENT_SOURCE_DIR}/test_recstore_kv_rollback.py"
+)
+set_tests_properties(recstore_kv_binding_rollback PROPERTIES TIMEOUT 30)

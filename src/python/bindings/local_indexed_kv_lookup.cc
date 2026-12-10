@@ -41,7 +41,8 @@ MissingAllocationProof AllocateMissingRowIndices(
     const Int64KeyView& keys,
     const bool* found,
     int64_t* indices,
-    size_t reserve_count = 0) {
+    size_t reserve_count                 = 0,
+    std::vector<int64_t>* allocated_rows = nullptr) {
   bool have_previous       = false;
   bool signed_sorted       = true;
   bool partition_sorted    = true;
@@ -70,8 +71,12 @@ MissingAllocationProof AllocateMissingRowIndices(
     // Keep allocation in input order, including free-list LIFO reuse and the
     // original partial-reservation behavior when row capacity is exhausted.
     for (size_t i = 0; i < keys.size(); ++i) {
-      if (!found[i])
-        indices[i] = store.AllocateRowIndex();
+      if (!found[i]) {
+        const int64_t row = store.AllocateRowIndex();
+        indices[i]        = row;
+        if (allocated_rows != nullptr)
+          allocated_rows->push_back(row);
+      }
     }
     return signed_sorted ? MissingAllocationProof::SignedInt64
                          : MissingAllocationProof::PartitionUInt64;
@@ -84,8 +89,12 @@ MissingAllocationProof AllocateMissingRowIndices(
     if (found[i])
       continue;
     auto it = new_indices.find(keys[i]);
-    if (it == new_indices.end())
-      it = new_indices.emplace(keys[i], store.AllocateRowIndex()).first;
+    if (it == new_indices.end()) {
+      const int64_t row = store.AllocateRowIndex();
+      it                = new_indices.emplace(keys[i], row).first;
+      if (allocated_rows != nullptr)
+        allocated_rows->push_back(row);
+    }
     indices[i] = it->second;
   }
   return MissingAllocationProof::None;
@@ -884,11 +893,18 @@ py::dict LocalIndexedKV::LookupValuesRowsInitMissingIntoRaw(
   MissingAllocationProof allocation_proof = MissingAllocationProof::None;
   std::vector<uint64_t> missing_keys(static_cast<size_t>(missing_count));
   std::vector<int64_t> missing_rows(static_cast<size_t>(missing_count));
+  std::vector<int64_t> allocated_rows;
+  allocated_rows.reserve(static_cast<size_t>(missing_count));
   const auto allocate_start = clock::now();
   {
     std::lock_guard<std::mutex> lock(mu);
     allocation_proof = AllocateMissingRowIndices(
-        *this, keys, found.get(), rows, missing_count);
+        *this,
+        keys,
+        found.get(),
+        rows,
+        static_cast<size_t>(missing_count),
+        &allocated_rows);
     for (uint64_t i = 0; i < missing_count; ++i) {
       const size_t position = static_cast<size_t>(missing_positions[i]);
       missing_keys[static_cast<size_t>(i)] = keys[position];
@@ -897,32 +913,49 @@ py::dict LocalIndexedKV::LookupValuesRowsInitMissingIntoRaw(
   }
   const auto allocate_end = clock::now();
 
-  py::array_t<float, py::array::c_style | py::array::forcecast> initialized =
-      initializer(static_cast<py::ssize_t>(missing_count));
-  if (initialized.ndim() != 2 ||
-      initialized.shape(0) != static_cast<py::ssize_t>(missing_count) ||
-      initialized.shape(1) != static_cast<py::ssize_t>(dim)) {
-    throw std::invalid_argument(
-        "lookup_values_rows_init_missing_into_raw: initializer must return "
-        "[missing_rows, embedding_dim]");
+  auto rollback_reservation = [&]() {
+    std::lock_guard<std::mutex> lock(mu);
+    if (!missing_keys.empty()) {
+      kv->BatchDelete(base::ConstArray<uint64_t>(missing_keys), 0);
+    }
+    free_row_indices.insert(
+        free_row_indices.end(), allocated_rows.begin(), allocated_rows.end());
+  };
+
+  py::array_t<float, py::array::c_style | py::array::forcecast> initialized;
+  try {
+    initialized = initializer(static_cast<py::ssize_t>(missing_count));
+    if (initialized.ndim() != 2 ||
+        initialized.shape(0) != static_cast<py::ssize_t>(missing_count) ||
+        initialized.shape(1) != static_cast<py::ssize_t>(dim)) {
+      throw std::invalid_argument(
+          "lookup_values_rows_init_missing_into_raw: initializer must return "
+          "[missing_rows, embedding_dim]");
+    }
+  } catch (...) {
+    rollback_reservation();
+    throw;
   }
   const auto init_end = clock::now();
 
   BulkInsertStats insert_stats;
-  {
+  auto insert = [&]() {
     std::lock_guard<std::mutex> lock(mu);
+    return BulkInsertIndexedLocked(
+        Int64KeyView{missing_keys.data(), missing_keys.size()},
+        missing_rows.data(),
+        initialized.data());
+  };
+  try {
     if (release_gil) {
       py::gil_scoped_release nogil;
-      insert_stats = BulkInsertIndexedLocked(
-          Int64KeyView{missing_keys.data(), missing_keys.size()},
-          missing_rows.data(),
-          initialized.data());
+      insert_stats = insert();
     } else {
-      insert_stats = BulkInsertIndexedLocked(
-          Int64KeyView{missing_keys.data(), missing_keys.size()},
-          missing_rows.data(),
-          initialized.data());
+      insert_stats = insert();
     }
+  } catch (...) {
+    rollback_reservation();
+    throw;
   }
   const auto insert_end = clock::now();
 

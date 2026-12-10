@@ -566,17 +566,17 @@ py::dict LocalIndexedKV::BulkInsertIndexed(
         "must align");
   }
   const auto convert_end = clock::now();
-  BulkInsertStats stats;
-  {
+  auto insert            = [&]() {
     std::lock_guard<std::mutex> lock(mu);
-    if (release_gil) {
-      py::gil_scoped_release nogil;
-      stats = BulkInsertIndexedLocked(
-          keys, index_view.data(0), value_view.data(0, 0));
-    } else {
-      stats = BulkInsertIndexedLocked(
-          keys, index_view.data(0), value_view.data(0, 0));
-    }
+    return BulkInsertIndexedLocked(
+        keys, index_view.data(0), value_view.data(0, 0));
+  };
+  BulkInsertStats stats;
+  if (release_gil) {
+    py::gil_scoped_release nogil;
+    stats = insert();
+  } else {
+    stats = insert();
   }
   const auto total_end = clock::now();
   py::dict profile;
