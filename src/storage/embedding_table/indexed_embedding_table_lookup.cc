@@ -25,7 +25,8 @@ MissingAllocationProof AllocateMissingRowIndices(
     KeySpan keys,
     const bool* found,
     int64_t* indices,
-    size_t reserve_count = 0) {
+    size_t reserve_count = 0,
+    std::vector<int64_t>* allocated_rows = nullptr) {
   bool have_previous       = false;
   bool signed_sorted       = true;
   bool partition_sorted    = true;
@@ -52,8 +53,12 @@ MissingAllocationProof AllocateMissingRowIndices(
 
   if (signed_sorted || partition_sorted) {
     for (size_t i = 0; i < keys.size(); ++i) {
-      if (!found[i])
-        indices[i] = store.AllocateRowIndex();
+      if (!found[i]) {
+        const int64_t row = store.AllocateRowIndex();
+        indices[i]        = row;
+        if (allocated_rows != nullptr)
+          allocated_rows->push_back(row);
+      }
     }
     return signed_sorted ? MissingAllocationProof::SignedInt64
                          : MissingAllocationProof::PartitionUInt64;
@@ -66,8 +71,12 @@ MissingAllocationProof AllocateMissingRowIndices(
     if (found[i])
       continue;
     auto it = new_indices.find(keys[i]);
-    if (it == new_indices.end())
-      it = new_indices.emplace(keys[i], store.AllocateRowIndex()).first;
+    if (it == new_indices.end()) {
+      const int64_t row = store.AllocateRowIndex();
+      it                = new_indices.emplace(keys[i], row).first;
+      if (allocated_rows != nullptr)
+        allocated_rows->push_back(row);
+    }
     indices[i] = it->second;
   }
   return MissingAllocationProof::None;
@@ -467,6 +476,8 @@ Profile IndexedEmbeddingTable::LookupValuesInitMissing(
   MissingAllocationProof allocation_proof = MissingAllocationProof::None;
   std::vector<uint64_t> missing_keys(static_cast<size_t>(missing_count));
   std::vector<int64_t> missing_rows(static_cast<size_t>(missing_count));
+  std::vector<int64_t> allocated_rows;
+  allocated_rows.reserve(static_cast<size_t>(missing_count));
   const auto allocate_start = clock::now();
   {
     std::lock_guard<std::mutex> lock(mu);
@@ -475,7 +486,8 @@ Profile IndexedEmbeddingTable::LookupValuesInitMissing(
         key_span,
         found.get(),
         row_indices,
-        static_cast<size_t>(missing_count));
+        static_cast<size_t>(missing_count),
+        &allocated_rows);
     for (uint64_t i = 0; i < missing_count; ++i) {
       const size_t position = static_cast<size_t>(missing_positions[i]);
       missing_keys[static_cast<size_t>(i)] = key_span[position];
@@ -491,18 +503,33 @@ Profile IndexedEmbeddingTable::LookupValuesInitMissing(
     missing_ids[static_cast<size_t>(i)] =
         static_cast<int64_t>(missing_keys[static_cast<size_t>(i)]);
   }
-  initializer(missing_ids.data(),
-              initialized.data(),
-              static_cast<size_t>(missing_count));
+  auto rollback_reservation = [&]() {
+    std::lock_guard<std::mutex> lock(mu);
+    if (!missing_keys.empty()) {
+      kv->BatchDelete(base::ConstArray<uint64_t>(missing_keys), 0);
+    }
+    free_row_indices.insert(
+        free_row_indices.end(), allocated_rows.begin(), allocated_rows.end());
+  };
+  try {
+    initializer(missing_ids.data(),
+                initialized.data(),
+                static_cast<size_t>(missing_count));
+  } catch (...) {
+    rollback_reservation();
+    throw;
+  }
   const auto init_end = clock::now();
 
   BulkInsertStats insert_stats;
-  {
+  try {
     std::lock_guard<std::mutex> lock(mu);
-    insert_stats = BulkInsertLocked(
-        base::ConstArray<uint64_t>(missing_keys),
-        missing_rows.data(),
-        initialized.data());
+    insert_stats = BulkInsertLocked(base::ConstArray<uint64_t>(missing_keys),
+                                    missing_rows.data(),
+                                    initialized.data());
+  } catch (...) {
+    rollback_reservation();
+    throw;
   }
   const auto insert_end = clock::now();
 
