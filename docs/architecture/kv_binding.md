@@ -1,15 +1,10 @@
 # KV binding layering
 
-This document describes the responsibility boundary of the in-process KV binding,
-and how to avoid touching the Python adapter layer when adding engines, indexes,
-or value stores.
+This document defines the responsibility boundary of the in-process KV binding and explains how to add engines, indexes, or value stores without touching the Python adapter.
 
 ## Goal
 
-The KV binding only performs type conversion at the framework boundary; it owns
-neither table semantics nor storage semantics. New performance work belongs in
-`BaseKV`, `Index`, `ValueStore`, or `IndexedEmbeddingTable` — not in
-`src/python/bindings`.
+The KV binding only performs type conversion at the framework boundary. It owns neither table semantics nor storage semantics. New performance work belongs in `BaseKV`, `Index`, `ValueStore`, or `IndexedEmbeddingTable`, not in `src/python/bindings`.
 
 ## Layers
 
@@ -25,9 +20,7 @@ Python / numpy / torch
   Index / ValueStore / IO      concrete indexes, DRAM/SSD/tiered, allocators, IO backends
 ```
 
-Dependencies point downward only. `BaseKV` must not know the embedding row
-format, and the binding must not know row-id allocation, optimizer slots, or
-checkpoint file layout.
+Dependencies point downward only. `BaseKV` must not know the embedding row format, and the binding must not know row-id allocation, optimizer slots, or checkpoint file layout.
 
 ## Responsibilities
 
@@ -40,8 +33,7 @@ checkpoint file layout.
 
 ## Configuration injection
 
-`LocalIndexedKV` keeps the original parameter-based constructor and also accepts
-a full KV engine configuration directly:
+`LocalIndexedKV` keeps the original parameter-based constructor and also accepts a full KV engine configuration directly:
 
 ```python
 import json
@@ -70,59 +62,46 @@ table = _recstore_kv.LocalIndexedKV(
 )
 ```
 
-`default_value_size_hint` must equal
-`_recstore_kv.indexed_row_bytes(embedding_dim)`. A mismatch fails at
-construction time, so rows are never read or written with the wrong width. If
-`capacity` appears both in the config and as a parameter, the two must agree.
+`default_value_size_hint` must equal `_recstore_kv.indexed_row_bytes(embedding_dim)`. A mismatch fails at construction time, so rows are never read or written with the wrong width. If `capacity` appears both in the config and as a parameter, the two must agree.
 
 ## Adding a backend
 
 When adding an index, value store, or engine:
 
 1. Register the implementation in the corresponding factory.
-2. Implement the generic `BaseKV` interface. Implement `BulkLoadFixedRows` for
-   bulk writes; the default returns `false` and callers surface the error.
+2. Implement the generic `BaseKV` interface. Implement `BulkLoadFixedRows` for bulk writes; the default returns `false` and callers surface the error.
 3. Build the engine with `base::BuildKVEngine(config)`.
-4. Run `test_indexed_embedding_table` to confirm table semantics do not depend
-   on the concrete engine.
+4. Run `test_indexed_embedding_table` to confirm table semantics do not depend on the concrete engine.
 
-Neither `IndexedEmbeddingTable` nor `src/python/bindings` needs changes. Unless
-the addition is itself a framework-adaptation capability (for example a new
-dtype or a new Python API), the binding diff should be zero.
+Neither `IndexedEmbeddingTable` nor `src/python/bindings` needs changes. Unless the addition is itself a framework-adaptation capability, for example a new dtype or a new Python API, the binding diff should be zero.
 
 ## Generic interface
 
 `BaseKV` keeps only row-agnostic capabilities:
 
 - `BatchGetDirectFixedRows`: returns read-only row views sized by `row_bytes`.
-- `BatchGetFlatRange` / `BatchGetFlatRangeWithMissing`: reads a range and
-  reports missing rows.
+- `BatchGetFlatRange` / `BatchGetFlatRangeWithMissing`: reads a range and reports missing rows.
 - `BulkLoadFixedRows`: publishes fixed-width rows the caller has already packed.
 - `ApplySgdUpdateFlatRange`: applies SGD over a row range.
 
-The former `BatchGetIndexedFlat` and `BulkLoadIndexedFloatRange` are removed.
-They baked the `int64 row_id + floats` layout into `BaseKV` and were the main
-source of coupling between the binding and the storage layer.
+The former `BatchGetIndexedFlat` and `BulkLoadIndexedFloatRange` are removed. They baked the `int64 row_id + floats` layout into `BaseKV` and were the main source of coupling between the binding and the storage layer.
 
 ## Tests
 
 ```bash
-# Table core: DRAM-index parameterized, covers lookup / missing / SGD / AdamW / checkpoints
+# Table core: DRAM-index parameterized, covers lookup, missing, SGD, AdamW, and checkpoints.
 ctest -R test_indexed_embedding_table -VV
 
-# Generic direct-row read contract
+# Generic direct-row read contract.
 ctest -R test_indexed_flat_read -VV
 
-# Python adapter layer and configuration injection
+# Python adapter layer and configuration injection.
 ctest -R 'recstore_kv_binding_(metadata|functional)' -VV
 
-# Pre-existing KV engine contracts
+# Pre-existing KV engine contracts.
 ctest -R 'test_kvengine$|test_kvengine_checkpoint' -VV
 ```
 
 ## Compatibility
 
-`_recstore_kv.LocalKV` remains as a compatibility entry point for raw
-key -> value access, but new code should use `LocalIndexedKV`. The latter is the
-only supported path with stable row ids, missing-row allocation, sparse
-optimizers, and checkpoint semantics.
+`_recstore_kv.LocalKV` remains as a compatibility entry point for raw key-to-value access, but new code should use `LocalIndexedKV`. The latter is the only supported path with stable row ids, missing-row allocation, sparse optimizers, and checkpoint semantics.
