@@ -25,7 +25,7 @@
       
       
       <link rel="icon" href="../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.1">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
       
@@ -49,7 +49,7 @@
       
     
     
-    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
@@ -883,6 +883,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -1030,6 +1034,62 @@
   
   
   
+    <li class="md-nav__item">
+      <a href="../../architecture/kv_binding/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    KV binding 分层
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/gpu_cache_multi_rank/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    本地 GPU 缓存与多 rank 失效
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
     
     
       
@@ -1056,7 +1116,7 @@
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_2_5" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_2_7" >
         
           
           <div class="md-nav__link md-nav__container">
@@ -1078,14 +1138,14 @@
             </a>
             
               
-              <label class="md-nav__link " for="__nav_3_2_5" id="__nav_3_2_5_label" tabindex="0">
+              <label class="md-nav__link " for="__nav_3_2_7" id="__nav_3_2_7_label" tabindex="0">
                 <span class="md-nav__icon md-icon"></span>
               </label>
             
           </div>
         
-        <nav class="md-nav" data-md-level="3" aria-labelledby="__nav_3_2_5_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_3_2_5">
+        <nav class="md-nav" data-md-level="3" aria-labelledby="__nav_3_2_7_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3_2_7">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -1204,6 +1264,8 @@
       
         
       
+        
+      
     
     
     
@@ -1217,7 +1279,7 @@
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_2_6" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_2_8" >
         
           
           <div class="md-nav__link md-nav__container">
@@ -1239,14 +1301,14 @@
             </a>
             
               
-              <label class="md-nav__link " for="__nav_3_2_6" id="__nav_3_2_6_label" tabindex="0">
+              <label class="md-nav__link " for="__nav_3_2_8" id="__nav_3_2_8_label" tabindex="0">
                 <span class="md-nav__icon md-icon"></span>
               </label>
             
           </div>
         
-        <nav class="md-nav" data-md-level="3" aria-labelledby="__nav_3_2_6_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_3_2_6">
+        <nav class="md-nav" data-md-level="3" aria-labelledby="__nav_3_2_8_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3_2_8">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -1273,6 +1335,34 @@
     
   
     KVEngineComposite
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../storage/tiered_storage_foundation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tiered storage foundation
   
 
     
@@ -1527,6 +1617,28 @@
     <span class="md-ellipsis">
       
         自定义 sink
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#python" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Python 入口
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#e2e" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        e2e 每步指标
       
     </span>
   </a>
@@ -2901,6 +3013,28 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#python" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Python 入口
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#e2e" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        e2e 每步指标
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#stdout" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3019,7 +3153,9 @@
 </table>
 <p>远端上报只发送 <code>table_name</code>、<code>unique_id</code>、<code>metric_name</code>、<code>metric_value</code>、<code>timestamp_us</code>、<code>source</code>
 六个字段，与历史 payload 保持兼容，避免部署方的 <code>report_service</code> 因未知字段拒绝；<code>host</code> / <code>pid</code> /
-<code>run_id</code> / <code>rank</code> / <code>shard</code> 只出现在 CSV 和自定义 sink 里。</p>
+<code>run_id</code> / <code>rank</code> / <code>shard</code> 只出现在 CSV 和自定义 sink 里。仓库自带接收端参考实现
+（<code>tools/observability/report_service.py</code>）、ClickHouse 建表脚本与示例 Grafana 看板，见
+<a href="../../performance/monitoring/">监控与 Grafana</a>。</p>
 <h2 id="csv">CSV 形态<a class="headerlink" href="#csv" title="Permanent link">&para;</a></h2>
 <p>长表，一行一个指标，列固定为：</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>timestamp_us,host,pid,run_id,rank,shard,table_name,unique_id,metric_name,metric_value,source
@@ -3077,6 +3213,21 @@
 </code></pre></div>
 <p><code>Emit</code> 会被多个线程并发调用，实现必须自己保证线程安全。注册发生在第一次 <code>report()</code> 之前才能收到全部样本，
 之后再注册只收到后续事件。自定义 sink 与内置 sink 并行，不受 <code>observability.sinks</code> 影响。</p>
+<h2 id="python">Python 入口<a class="headerlink" href="#python" title="Permanent link">&para;</a></h2>
+<p>Python 侧通过 <code>recstore.telemetry</code> 调用同一个 <code>report()</code>，样本进入相同的 sink：</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">recstore.telemetry</span><span class="w"> </span><span class="kn">import</span> <span class="n">emit</span>
+<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>
+<a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="n">emit</span><span class="p">(</span><span class="s2">"embread_stages"</span><span class="p">,</span> <span class="s2">"KVClient::pull|123"</span><span class="p">,</span> <span class="s2">"duration_us"</span><span class="p">,</span> <span class="mf">42.0</span><span class="p">)</span>
+</code></pre></div>
+<p><code>libreport.so</code> 由 <code>-DUSE_PERF_REPORT=ON</code> 生成。加载顺序是 <code>RECSTORE_REPORT_LIBRARY</code> 环境变量、
+包内 <code>lib/</code>、仓库的 <code>build*/lib/</code>（多份时取最新）；都找不到时 <code>emit()</code> 返回 <code>False</code> 而不抛异常，
+所以调用点不用做可用性判断。<code>recstore.KVClient.report_metric</code> 是这个函数的旧名字。</p>
+<h2 id="e2e">e2e 每步指标<a class="headerlink" href="#e2e" title="Permanent link">&para;</a></h2>
+<p><code>rs_demo --report-metrics</code> 会把每个 step 的指标额外发到 <code>e2e_step</code> 表（只发 rank 0），<code>unique_id</code> 为
+<code>&lt;run_id&gt;|step&lt;N&gt;</code>。转发的指标是宽表 CSV 的一个子集：<code>step_total_ms</code>、<code>host_step_enqueue_wall_ms</code>、
+<code>samples_per_sec</code>、<code>emb_stage_ms</code>、<code>input_pack_ms</code>、<code>embed_lookup_ms</code>、<code>embed_pool_local_ms</code>、
+<code>output_unpack_ms</code>、<code>dense_compute_ms</code>、<code>sparse_optimizer_ms</code>、<code>step_sync_wait_ms</code>、<code>loss</code>、
+<code>warmup_excluded</code>。48 列宽表 CSV 与 <code>aggregate.py</code> 不受影响。</p>
 <h2 id="stdout">与 stdout 周期表的关系<a class="headerlink" href="#stdout" title="Permanent link">&para;</a></h2>
 <p><code>xmh::Reporter::StartReportThread()</code> 每 5 s 往 stdout 打一张 P50/P99 文本表，由 <code>ps_server</code> 和
 <code>recstore_pytorch</code> 启动。<code>report()</code> 里 <code>metric_name</code> 为 <code>duration_ns</code> / <code>latency_ns</code> / <code>duration_us</code> /

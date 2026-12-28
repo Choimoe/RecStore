@@ -25,7 +25,7 @@
       
       
       <link rel="icon" href="../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.1">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
       
@@ -49,7 +49,7 @@
       
     
     
-    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
@@ -878,6 +878,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -1022,6 +1026,62 @@
   
   
   
+    <li class="md-nav__item">
+      <a href="../../architecture/kv_binding/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    KV binding 分层
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/gpu_cache_multi_rank/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    本地 GPU 缓存与多 rank 失效
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
     
     
       
@@ -1048,7 +1108,7 @@
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_2_5" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_2_7" >
         
           
           <div class="md-nav__link md-nav__container">
@@ -1070,14 +1130,14 @@
             </a>
             
               
-              <label class="md-nav__link " for="__nav_3_2_5" id="__nav_3_2_5_label" tabindex="0">
+              <label class="md-nav__link " for="__nav_3_2_7" id="__nav_3_2_7_label" tabindex="0">
                 <span class="md-nav__icon md-icon"></span>
               </label>
             
           </div>
         
-        <nav class="md-nav" data-md-level="3" aria-labelledby="__nav_3_2_5_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_3_2_5">
+        <nav class="md-nav" data-md-level="3" aria-labelledby="__nav_3_2_7_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3_2_7">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -1196,6 +1256,8 @@
       
         
       
+        
+      
     
     
     
@@ -1209,7 +1271,7 @@
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_2_6" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_2_8" >
         
           
           <div class="md-nav__link md-nav__container">
@@ -1231,14 +1293,14 @@
             </a>
             
               
-              <label class="md-nav__link " for="__nav_3_2_6" id="__nav_3_2_6_label" tabindex="0">
+              <label class="md-nav__link " for="__nav_3_2_8" id="__nav_3_2_8_label" tabindex="0">
                 <span class="md-nav__icon md-icon"></span>
               </label>
             
           </div>
         
-        <nav class="md-nav" data-md-level="3" aria-labelledby="__nav_3_2_6_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_3_2_6">
+        <nav class="md-nav" data-md-level="3" aria-labelledby="__nav_3_2_8_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3_2_8">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -1265,6 +1327,34 @@
     
   
     KVEngineComposite
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../storage/tiered_storage_foundation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tiered storage foundation
   
 
     
@@ -2784,11 +2874,19 @@
 <tbody>
 <tr>
 <td><code>init_data(name, shape, dtype, init_func=None)</code></td>
-<td>初始化后端表，记录本地元数据，写入初始值。</td>
+<td>初始化后端表，记录本地元数据，写入初始值。可选 <code>mask</code>（长度为 <code>shape[0]</code> 的布尔张量）只写入选中的行；这是覆盖写，不是 insert-if-absent，掩码内的 live 行会被改掉。</td>
 </tr>
 <tr>
 <td><code>pull(name, ids)</code></td>
 <td>读取 <code>[N, D]</code> embedding。</td>
+</tr>
+<tr>
+<td><code>pull_with_found(name, ids)</code></td>
+<td>读取并返回 <code>(values, found)</code>；<code>found</code> 标记每一行是否存在。后端不支持时返回 <code>(values, None)</code>。</td>
+</tr>
+<tr>
+<td><code>init_missing(name, ids, found, init_func=None)</code></td>
+<td>给 <code>pull_with_found</code> 报为缺失的行写初值，返回写入行数；已存在的行不动。是覆盖写，不是原子 insert-if-absent。</td>
 </tr>
 <tr>
 <td><code>push(name, ids, data)</code></td>
@@ -2803,6 +2901,14 @@
 <td>发送 sparse gradients。</td>
 </tr>
 <tr>
+<td><code>save_checkpoint(path, metadata)</code></td>
+<td>先把排队中的异步更新 flush 掉，再逐分片存档；<code>path</code> 是目录。metadata 必须含非空 <code>checkpoint_id</code> 和对象型 <code>identity</code>，恢复时要用同一份。</td>
+</tr>
+<tr>
+<td><code>load_checkpoint(path, metadata)</code></td>
+<td>从存档恢复，只能在新建且未写入的 PS 上调用；有未完成的异步更新或 identity 不一致会报错。</td>
+</tr>
+<tr>
 <td><code>set_ps_config(host, port)</code></td>
 <td>重建底层 PS client。</td>
 </tr>
@@ -2812,10 +2918,26 @@
 </tr>
 <tr>
 <td><code>delete_data</code></td>
-<td>清理 Python 本地元数据，后端数据保留。</td>
+<td>未实现，调用直接抛异常；后端数据不受影响。</td>
 </tr>
 </tbody>
 </table>
+<p>缺失行的语义：</p>
+<ul>
+<li><code>found</code> 与 <code>values</code> 来自同一次读取，<code>True</code> 表示该行在这次读取时存在。不能按“值全零”判断缺失：所有实现了这条通道的后端都会把缺失行填零（copy 路径清零输出缓冲，RDMA direct 路径从注册的零区取行）。</li>
+<li>目前 <code>local_shm</code>、<code>brpc</code>、<code>gRPC</code>、<code>RDMA</code> 实现了该通道；其他后端返回 <code>(values, None)</code>，Python 侧回落到 <code>pull</code>。</li>
+<li><code>init_missing</code> 只写 <code>found == False</code> 的行，但它是普通覆盖写，不是原子 insert-if-absent：查找与写入之间由其他写入者创建的行会被覆盖。</li>
+<li>通道只回传每 key 一字节的掩码，不回传紧凑位置。引擎侧的 <code>BatchGetFlatRangeWithMissing</code> 会给出缺失行的位置，但那只对 C++ 调用方有意义：掩码是 1 字节/key，位置是 8 字节/缺失行，走 RPC 反而更大。</li>
+</ul>
+<p>定期存档与启动恢复：</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">recstore.checkpoint</span><span class="w"> </span><span class="kn">import</span> <span class="n">PeriodicSparseCheckpoint</span>
+<a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>
+<a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="n">saver</span> <span class="o">=</span> <span class="n">PeriodicSparseCheckpoint</span><span class="p">(</span>
+<a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a>    <span class="n">client</span><span class="p">,</span> <span class="s2">"outputs/run/sparse_checkpoints"</span><span class="p">,</span> <span class="n">identity</span><span class="p">,</span> <span class="n">every_n_steps</span><span class="o">=</span><span class="mi">100</span>
+<a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a><span class="p">)</span>
+<a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a><span class="n">saver</span><span class="o">.</span><span class="n">maybe_save</span><span class="p">(</span><span class="n">step</span><span class="p">)</span>  <span class="c1"># 只在 step % every_n_steps == 0 时写一版</span>
+</code></pre></div>
+<p><code>save_sparse_checkpoint()</code> 写 <code>&lt;root&gt;/&lt;checkpoint_id&gt;/</code> 和 <code>manifest.json</code>，先落分片再发布 manifest；读端忽略没有 manifest 的目录，写失败不会破坏上一版。要恢复时把 <code>cache_ps.checkpoint.restore_dir</code> 指向同一个 root（或在训练侧读取 manifest 后调 <code>load_checkpoint</code>），语义见 <a href="../../parameter_server/base/#checkpoint-restore">PS 存档与恢复</a>。</p>
 
 
 
