@@ -39,7 +39,7 @@ inline int
 TryAllocFromBitmap(uint64_t* words, int n_words, int start_word = 0) {
   for (int w = 0; w < n_words; ++w) {
     const int i  = (start_word + w) % n_words;
-    uint64_t old = words[i];
+    uint64_t old = __atomic_load_n(words + i, __ATOMIC_RELAXED);
     while (true) {
       const uint64_t inv = ~old;
       if (!inv) {
@@ -50,7 +50,7 @@ TryAllocFromBitmap(uint64_t* words, int n_words, int start_word = 0) {
       if (__sync_bool_compare_and_swap(&words[i], old, desired)) {
         return i * 64 + static_cast<int>(pos);
       }
-      old = words[i];
+      old = __atomic_load_n(words + i, __ATOMIC_RELAXED);
     }
   }
   return -1;
@@ -60,7 +60,7 @@ inline bool TryFreeBitmapBit(uint64_t* words, int bit) {
   const int i               = bit / 64;
   const int pos             = bit % 64;
   const uint64_t clear_mask = ~(1ull << pos);
-  uint64_t old              = words[i];
+  uint64_t old              = __atomic_load_n(words + i, __ATOMIC_RELAXED);
   while (true) {
     if ((old & (1ull << pos)) == 0) {
       return false;
@@ -69,7 +69,7 @@ inline bool TryFreeBitmapBit(uint64_t* words, int bit) {
     if (__sync_bool_compare_and_swap(&words[i], old, desired)) {
       return true;
     }
-    old = words[i];
+    old = __atomic_load_n(words + i, __ATOMIC_RELAXED);
   }
 }
 
@@ -150,6 +150,40 @@ class ConcurrentSlabMemoryPool : public MallocApi {
       word_hint = (entry_id / 64 + 1) % n_words;
       allocated_entries_.fetch_add(1, std::memory_order_relaxed);
       return Entry(entry_id);
+    }
+
+    // Chunk sizes are rounded down to whole bitmap words. Claim only the
+    // requested slots, even on fragmented words shared with other workers.
+    size_t MallocBatch(size_t count, char** out) {
+      auto* words = concurrent_slab_detail::BitmapWords(header_->bitmap_);
+      const int n = concurrent_slab_detail::BitmapNumWords(header_->nr_entries_);
+      int& hint = concurrent_slab_detail::AllocWordHintTls();
+      const int start = hint % n;
+      size_t used = 0;
+      for (int w = 0; w < n && used < count; ++w) {
+        const int i = (start + w) % n;
+        uint64_t old = __atomic_load_n(words + i, __ATOMIC_RELAXED);
+        while (~old != 0) {
+          uint64_t bits = ~old;
+          if (count - used < 64) {
+            uint64_t rest = bits;
+            for (size_t j = used; j < count && rest; ++j)
+              rest &= rest - 1;
+            bits ^= rest;
+          }
+          if (!__atomic_compare_exchange_n(words + i, &old, old | bits,
+                                           false, __ATOMIC_ACQ_REL,
+                                           __ATOMIC_RELAXED))
+            continue;
+          allocated_entries_.fetch_add(__builtin_popcountll(bits),
+                                       std::memory_order_relaxed);
+          for (; bits; bits &= bits - 1)
+            out[used++] = Entry(i * 64 + __builtin_ctzll(bits));
+          hint = (i + 1) % n;
+          break;
+        }
+      }
+      return used;
     }
 
     // Returns true if the chunk was full before this free (now has free slots).
@@ -306,6 +340,34 @@ public:
     char* ptr                    = NewInternal(*iter);
     *reinterpret_cast<int*>(ptr) = memory_size;
     return ptr + kMetaDataSize;
+  }
+
+  size_t NewBatch(int bytes, size_t count, char** out) override {
+    if (count == 0)
+      return 0;
+    int slab_size = bytes;
+    if (!PERFECT_FIT_MOD) {
+      auto it = allocated_slab_sizes_.lower_bound(kMetaDataSize + bytes);
+      CHECK(it != allocated_slab_sizes_.end());
+      slab_size = *it;
+    }
+    auto& tls = PoolTls();
+    auto& hot = tls.hot_by_slab[slab_size];
+    size_t used = 0;
+    while (used < count) {
+      if (!hot || hot->Full())
+        hot = AcquireChunk(slab_size, &hot, tls.recover_active);
+      used += hot->MallocBatch(count - used, out + used);
+      if (used < count)
+        AbandonHotChunk(slab_size, hot);
+    }
+    if (!PERFECT_FIT_MOD) {
+      for (size_t i = 0; i < used; ++i) {
+        *reinterpret_cast<int*>(out[i]) = bytes;
+        out[i] += kMetaDataSize;
+      }
+    }
+    return used;
   }
 
   bool Free(void* memory_data) override {

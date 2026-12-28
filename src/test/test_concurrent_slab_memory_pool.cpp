@@ -467,3 +467,60 @@ TEST_F(ConcurrentSlabMemoryPoolTest, SizedFactorySupportsRowsBeyondDefaultCap) {
   delete pool;
   base::file_util::Delete(path_ + "_wide", false);
 }
+
+TEST(ConcurrentSlabBatchTest, CrossChunkAndReuseFragmentedSlots) {
+  base::ConcurrentSlabMemoryPoolMalloc pool(
+      TempPoolPath("batch_fragments"), 2 << 20, "DRAM");
+  EXPECT_EQ(pool.NewBatch(512, 0, nullptr), 0u);
+  // Each 1 MiB chunk fits 1984 slots of 520 bytes after rounding to words.
+  std::vector<char*> rows(3968);
+  ASSERT_EQ(pool.NewBatch(512, rows.size(), rows.data()), rows.size());
+  ASSERT_EQ(std::set<char*>(rows.begin(), rows.end()).size(), rows.size());
+  std::set<char*> freed;
+  for (size_t i = 0; i < rows.size(); i += 3) {
+    freed.insert(rows[i]);
+    ASSERT_TRUE(pool.Free(rows[i]));
+  }
+  std::vector<char*> replacements(freed.size());
+  ASSERT_EQ(pool.NewBatch(511, replacements.size(), replacements.data()),
+            replacements.size());
+  EXPECT_EQ(freed, std::set<char*>(replacements.begin(), replacements.end()));
+  for (char* ptr : replacements) {
+    EXPECT_EQ(pool.GetMallocSize(ptr), 511);
+    EXPECT_EQ(pool.GetMallocData(pool.GetMallocOffset(ptr)), ptr);
+  }
+  for (char* ptr : rows)
+    ASSERT_TRUE(pool.Free(ptr));
+  EXPECT_EQ(pool.total_malloc(), 0u);
+}
+
+TEST(ConcurrentSlabBatchTest, SharedChunkWithMixedSingleAndBatchCalls) {
+  base::ConcurrentSlabMemoryPoolMalloc pool(
+      TempPoolPath("batch_shared"), 1 << 20, "DRAM");
+  std::vector<std::vector<char*>> rows(8, std::vector<char*>(1025));
+  std::vector<std::thread> workers;
+  for (size_t i = 0; i < rows.size(); ++i) {
+    workers.emplace_back([&, i] {
+      auto& out = rows[i];
+      for (size_t j = 0; j < out.size(); j += 65) {
+        out[j] = pool.New(72);
+        const size_t n = std::min<size_t>(64, out.size() - j - 1);
+        ASSERT_EQ(pool.NewBatch(72, n, out.data() + j + 1), n);
+      }
+    });
+  }
+  for (auto& worker : workers)
+    worker.join();
+  std::set<char*> unique;
+  for (const auto& out : rows) {
+    for (char* ptr : out) {
+      ASSERT_TRUE(OwnsAllocation(pool, ptr, 72));
+      ASSERT_TRUE(unique.insert(ptr).second);
+      EXPECT_EQ(pool.GetMallocSize(ptr), 72);
+    }
+  }
+  EXPECT_EQ(pool.total_malloc(), unique.size());
+  for (char* ptr : unique)
+    ASSERT_TRUE(pool.Free(ptr));
+  EXPECT_EQ(pool.total_malloc(), 0u);
+}

@@ -1033,30 +1033,25 @@ public:
     std::vector<uint64_t> handles(
         static_cast<size_t>(num_rows), kValueHandleNone);
     const auto prepare_end = clock::now();
-    for (int64_t row_index = 0; row_index < num_rows; ++row_index) {
-      const uint64_t handle = value_store_->Alloc(row_bytes);
-      if (handle == kValueHandleNone) {
-        LOG(FATAL) << "KVEngine indexed bulk value allocation failed, key="
-                   << keys[static_cast<int>(row_index)]
-                   << " size=" << row_bytes;
-      }
-      char* row = const_cast<char*>(value_store_->DirectPtr(handle));
-      if (row == nullptr) {
-        value_store_->Free(handle);
+    constexpr size_t kBatch = 512;
+    char* rows[kBatch];
+    for (size_t begin = 0; begin < handles.size(); begin += kBatch) {
+      const size_t count = std::min(kBatch, handles.size() - begin);
+      if (!value_store_->AllocBatch(row_bytes, count, handles.data() + begin,
+                                    rows)) {
         for (uint64_t allocated : handles) {
           if (allocated != kValueHandleNone)
             value_store_->Free(allocated);
         }
         return false;
       }
-      std::memcpy(row, row_indices + row_index, sizeof(int64_t));
-      std::memcpy(row + sizeof(int64_t),
-                  values + row_index * value_dim,
-                  static_cast<size_t>(value_dim) * sizeof(float));
-      handles[static_cast<size_t>(row_index)] = handle;
-      if (inserted_rows != nullptr) {
-        inserted_rows[static_cast<size_t>(row_index)] =
-            DirectFixedRow{row, row_bytes, false};
+      for (size_t j = 0; j < count; ++j) {
+        const size_t i = begin + j;
+        std::memcpy(rows[j], row_indices + i, sizeof(int64_t));
+        std::memcpy(rows[j] + sizeof(int64_t), values + i * value_dim,
+                    static_cast<size_t>(value_dim) * sizeof(float));
+        if (inserted_rows != nullptr)
+          inserted_rows[i] = DirectFixedRow{rows[j], row_bytes, false};
       }
     }
     const auto alloc_end    = clock::now();
